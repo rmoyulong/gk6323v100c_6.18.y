@@ -67,10 +67,18 @@ elif [[ -d "$DEST" && -n "$(ls -A "$DEST" 2>/dev/null | grep -v '^\.gitkeep$' ||
     say "  目标目录已有内容但非 git 仓库，按"用户自备源码"处理，跳过拉取"
     say "  （如需重新拉取，请先清空 $DEST）"
 else
+    # 目标不存在，或只含 .gitkeep 之类的占位文件。
+    # git clone 会拒绝"目标已存在且非空"，所以先克隆到临时目录，再整体搬入。
     [[ $CHECK -eq 1 ]] && say "  [check] 将执行：git clone --branch $UWE5622_REF $UWE5622_REPO $DEST"
     if [[ $CHECK -eq 0 ]]; then
         command -v git >/dev/null || { echo "缺少 git，请先安装" >&2; exit 1; }
-        git clone --branch "$UWE5622_REF" "$UWE5622_REPO" "$DEST"
+        mkdir -p "$(dirname -- "$DEST")"
+        tmp=$(mktemp -d "$(dirname -- "$DEST")/.uwe5621.clone.XXXXXX")
+        rmdir "$tmp"
+        git clone --branch "$UWE5622_REF" "$UWE5622_REPO" "$tmp"
+        rm -rf "$DEST"
+        mv "$tmp" "$DEST"
+        say "  已克隆到 $DEST"
     fi
 fi
 
