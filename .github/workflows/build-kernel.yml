@@ -16,7 +16,7 @@ on:
         required: false
         default: "main"
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "configs/**"
       - "dts/**"
