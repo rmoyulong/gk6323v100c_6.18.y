@@ -83,10 +83,16 @@ for d in "$POOL"/*; do
     is_release_dir "$d" && echo "跳过同级  : $b（未打进包）"
 done
 
-# 架构校验：e_ident 7f454c46 / class=2 / data=1 / e_machine=0xb7(AArch64)
+# 架构校验：ELF64 小端 AArch64。
+# 字节 0..3 魔数 7f454c46，4 class=02(64-bit)，5 data=01(小端)；
+# e_machine 在字节 18..19，小端读出为 b7 00（EM_AARCH64=0xB7）。
+# 不校验 e_type(16..17)：重定位 .ko 多为 01(REL)，硬编码会误报。
 BAD=0
 while IFS= read -r ko; do
-    if ! od -An -tx1 -N20 "$ko" | tr -d ' \n' | grep -q '^7f454c460201010000000000000000000200b700'; then
+    hdr=$(od -An -tx1 -N20 "$ko" | tr -d ' \n')
+    magic=${hdr:0:12}          # 7f454c46 02 01 + 填充
+    machine=${hdr:36:4}        # 字节18..19 -> hex 第36..39 字符
+    if [ "$magic" != '7f454c460201' ] || [ "$machine" != 'b700' ]; then
         echo "::warning::架构可疑: ${ko#$RELDIR/}"
         BAD=$((BAD + 1))
     fi

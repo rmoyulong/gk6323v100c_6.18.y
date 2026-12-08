@@ -100,9 +100,13 @@
 ### 坑三 · 校准 ini 找不到
 
 - **现象**：Wi-Fi 能起但射频参数缺失，关联后不稳或速率异常。
-- **根因**：顶层 `Makefile` 漏导出 `UNISOC_WIFI_CUS_CONFIG`，驱动回退到
-  `/lib/firmware/` 顶层找 `wifi_56630001_3ant.ini`，而文件在子目录里。
-- **修法**：在顶层 `Makefile` 导出该变量，指向 §4 的 ini 实际路径。
+- **根因**：`rf_marlin3.c` 把 `CUSTOMIZE_WIFI_CFG_PATH` 当作**目录**，在其后
+  `strcat` 动态文件名 `wifi_%8x_%dant.ini`（实测 chipid `0x56630001`、3 天线
+  拼成 `wifi_56630001_3ant.ini`）；未定义该宏时默认目录是 `/lib/firmware`，
+  而本平台文件在 `uwe5621ds/` 子目录。
+- **修法**：顶层 `Makefile` 导出 `UNISOC_WIFI_CUS_CONFIG := /lib/firmware/uwe5621ds`
+  （**只给目录**）。切勿写成 `$(src)/xxx.ini`——那是编译期源码树路径，运行时
+  不存在，且文件名会被驱动再拼一次。
 
 > 三个补丁打全后，同款芯片在另一平台实测 5 GHz 可跑到 **332 Mbps**。
 
@@ -138,7 +142,7 @@ drivers-external/
     ├── unisocwcn/             WCN 核心
     ├── unisocwifi/            Wi-Fi（cfg80211）
     ├── tty-sdio/              蓝牙 TTY over SDIO
-    └── Makefile               支持 KERNELDIR= 指向本机构建树
+    └── Makefile               kbuild 外部模块入口（make -C 内核树 M=此目录）
 firmware-external/
 └── uwe5621/                   固件（随 rootfs 分发到 /lib/firmware/uwe5621ds/）
 ```
@@ -166,9 +170,27 @@ CONFIG_RFKILL=y
    ./scripts/fetch-uwe5622.sh            # 真拉取 + 真打补丁
    ```
 
-2. 构建脚本与 CI 检测到 `drivers-external/uwe5621/Makefile` 存在时，会以本机构建树
-   作为 `KERNELDIR` 额外编译，并把产物 ko 收进发布包的 `modules-external/`；
-   目录不存在则跳过，不影响内核本体构建。
+2. 构建脚本与 CI 检测到 `drivers-external/uwe5621/Makefile` 存在时，按标准 kbuild
+   外部模块方式编译（入口方向不可写反）：
+
+   ```sh
+   make -C <内核树> M=<本目录> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+     KERNELRELEASE=<版本串> \
+     CONFIG_AW_WIFI_DEVICE_UWE5622=y \
+     CONFIG_WLAN_UWE5622=m \
+     CONFIG_TTY_OVERY_SDIO=m modules
+   ```
+
+   三个 CONFIG 与上游 `dkms.conf` 一致：选中 WCN 核心（`uwe5621_bsp_sdio`）、
+   Wi-Fi（`sprdwl_ng`）、蓝牙（`sprdbt_tty`）。传的是 **UWE5622** 选择宏，模块名
+   仍为 `uwe5621_*`（该 Makefile 分支里 BSP_CHIP_ID 硬编码 uwe5621），与坑一守卫
+   强制置 n 的 UWE5621 宏不冲突。编出的三个 ko 装进模块树
+   `lib/modules/<版本串>/extra/uwe5621/` 并重建 depmod，随 `modules.tar.gz` 分发；
+   源码目录不存在则跳过，不影响内核本体构建。
+
+   > 旧写法 `make -C drivers-external/uwe5621 KERNELDIR=... modules` 方向反了：
+   > kbuild 不介入，顶层 Makefile 里 `$(src)` 为空，报
+   > `cd: can't cd to /unisocwcn/` 与 `No rule to make target 'modules'`。
 
 3. 若 6.18 编译仍报错，常见适配点：`ieee80211_*` 注册签名、`cfg80211_scan_info`、
    `mmc_send_*` 返回值、`request_firmware` 流程、时间函数 `jiffies/ktime`。

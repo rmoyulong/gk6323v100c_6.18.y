@@ -36,7 +36,7 @@ on:
       - ".github/workflows/build-kernel.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   KERNEL_REPO: https://github.com/HiSilicon-Development/linux-6.18.y
@@ -139,7 +139,32 @@ jobs:
             INSTALL_MOD_PATH="$PWD/$OUT/modules" INSTALL_MOD_STRIP=1 modules_install \
             2>&1 | tee -a "$LOG"
 
-          # 1) 模块包：解包即落在 /lib/modules/<release>/
+          # 可选树外无线驱动 UWE5621DS：标准 kbuild 外部模块，必须 make -C 内核树 M=驱动目录
+          MODTREE="$OUT/modules/lib/modules/$REL"
+          if [ -f "drivers-external/uwe5621/Makefile" ]; then
+            echo "== 编译树外 UWE5621DS 驱动（kbuild M= 外部模块）" | tee -a "$LOG"
+            make -C kernel M="$PWD/drivers-external/uwe5621" \
+              ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+              KERNELRELEASE="$REL" \
+              CONFIG_AW_WIFI_DEVICE_UWE5622=y \
+              CONFIG_WLAN_UWE5622=m \
+              CONFIG_TTY_OVERY_SDIO=m \
+              modules 2>&1 | tee -a "$LOG"
+            mkdir -p "$MODTREE/extra/uwe5621"
+            for ko in uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
+              f="$(find drivers-external/uwe5621 -name "$ko" -print -quit)"
+              [ -n "$f" ] || { echo "缺少树外模块 $ko" >&2; exit 1; }
+              cp -f "$f" "$MODTREE/extra/uwe5621/"
+              aarch64-linux-gnu-strip --strip-unneeded "$MODTREE/extra/uwe5621/$ko" || true
+              echo "  + extra/uwe5621/$ko" | tee -a "$LOG"
+            done
+            depmod -b "$OUT/modules" "$REL"
+            echo "  depmod 已含 uwe5621_bsp_sdio / sprdwl_ng / sprdbt_tty" | tee -a "$LOG"
+          else
+            echo "== 无 drivers-external/uwe5621/Makefile，跳过树外无线驱动" | tee -a "$LOG"
+          fi
+
+          # 1) 模块包：解包即落在 /lib/modules/<release>/（含树外无线驱动）
           chmod +x scripts/make-modules-tar.sh
           ./scripts/make-modules-tar.sh "$OUT/modules/lib/modules" "$PWD/$OUT/modules.tar.gz" \
             --release "$REL" 2>&1 | tee -a "$LOG"
@@ -166,21 +191,6 @@ jobs:
           print("kernel.img OK: size=%d load=0x%x raw=%d img_off=0x%x name=%r"
                 % (size, load, len(raw), img_off, name))
           PY
-
-          # 3) 可选树外无线驱动 UWE5621DS（不在主线）：有源码才编译
-          if [ -f "drivers-external/uwe5621/Makefile" ]; then
-            echo "== 编译树外 UWE5621DS 驱动"
-            mkdir -p "$OUT/modules-external"
-            make -C drivers-external/uwe5621 \
-              ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-              KERNELRELEASE="$REL" \
-              KERNELDIR="$PWD/kernel" KSRC="$PWD/kernel" O="$PWD/kernel" modules \
-              2>&1 | tee -a "$LOG"
-            find drivers-external/uwe5621 -name '*.ko' \
-              -exec cp {} "$OUT/modules-external/" \;
-          else
-            echo "== 无 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
-          fi
 
           {
             echo "version: $REL"

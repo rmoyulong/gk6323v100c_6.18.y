@@ -145,13 +145,16 @@ patch_fw_name() {
     return 0
 }
 
-# 坑三：顶层 Makefile 漏导出校准 ini 路径
+# 坑三：校准 ini 查找目录默认是 /lib/firmware，本平台固件统一放 uwe5621ds/ 子目录。
+# 注意 CUSTOMIZE_WIFI_CFG_PATH 在 rf_marlin3.c 里是「目录」：驱动会在其后 strcat
+# 动态文件名 wifi_%8x_%dant.ini（实测 chipid 0x56630001、3 天线 -> wifi_56630001_3ant.ini），
+# 所以这里只能给目录、不能给 $(src)/文件（运行时不存在源码树，且会被再拼一次文件名）。
 patch_cus_config() {
     local mk="$DEST/Makefile"
     ensure_head "$mk" 'UNISOC_WIFI_CUS_CONFIG' \
-"# GK6323V100C/AML: 补齐校准 ini 路径导出，避免驱动回退到 /lib/firmware 顶层查找。
-# 路径以本驱动中 ini 的实际位置为准。见 README §5 坑三。
-export UNISOC_WIFI_CUS_CONFIG := \$(src)/${FW_INI}"
+"# GK6323V100C: 校准 ini 查找目录（运行时），驱动再拼 wifi_<chipid>_<n>ant.ini。
+# 见 README §5 坑三。该值是目录，不是文件。
+export UNISOC_WIFI_CUS_CONFIG := /lib/firmware/${FW_DIR}"
     return 0
 }
 

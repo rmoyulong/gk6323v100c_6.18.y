@@ -46,7 +46,6 @@ env:
   RELEASE_SUFFIX: mediabox_q7
   ARCH: arm64
   CROSS_COMPILE: aarch64-linux-gnu-
-  KERNEL_RELEASE_INFO: "none"
 
 jobs:
   build:
@@ -194,9 +193,6 @@ jobs:
           } > "$OUT/BUILD-INFO.txt"
           tar -czf "gk6323v100c-${REL}.tar.gz" -C "$OUT" .
           ls -l "gk6323v100c-${REL}.tar.gz" "$OUT"
-          #cp *.tar.gz "$OUT"
-          
-           echo "KERNEL_RELEASE_INFO=$REL" >> $GITHUB_ENV
 
       - name: 上传构建日志（失败时）
         if: failure()
@@ -221,7 +217,7 @@ jobs:
           cat > out/release_notes.md <<EOF
             **🧊 6.18 内核模块信息**
             - ➦ 💻 固件平台：arm64-linux GK6323V100C（四核 64 位 ARM Cortex-A55）
-            - ➦ 🚀 内核版本：${{ env.KERNEL_RELEASE_INFO }}（视讯Q7 国科6323v100c版本）
+            - ➦ 🚀 内核版本：${{ env.KERNEL_RELEASE }}（视讯Q7 国科6323v100c版本）
           EOF
             
       - name: 发布到 GitHub Release
