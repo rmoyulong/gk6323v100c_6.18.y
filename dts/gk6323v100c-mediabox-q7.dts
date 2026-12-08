@@ -247,6 +247,15 @@
 &ethernet {
 	phy-handle = <&internal_phy>;
 	phy-mode = "mii";
+	/*
+	 * 板载网口 MAC 固化。
+	 * hisi-femac 驱动 probe 时经 of_get_mac_address() 读取本属性，
+	 * 没有则退回 eth_hw_addr_random()，出现 46:xx:xx 之类随机地址。
+	 * 原厂/作者固件靠 rootfs 服务从 p3(hwconfig) 读取并应用，换 rootfs 即失效；
+	 * 写进设备树后随内核生效，不受 rootfs 影响。
+	 * 本机真实地址：9C:62:AB:DD:7D:5C（与 p3 hwconfig.img 内一致）。
+	 */
+	mac-address = [9c 62 ab dd 7d 5c];
 	status = "okay";
 
 	mdio {

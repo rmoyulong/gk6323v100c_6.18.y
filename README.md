@@ -125,6 +125,13 @@ DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
   `rtc_time64_to_tm`，它定义在 `drivers/rtc/lib.c`、只在该 `CONFIG_RTC_LIB` 下编译，
   而 `menuconfig RTC_CLASS` 内含 `select RTC_LIB`。未开此项时树外编译会在 modpost
   报 `"rtc_time64_to_tm" [tty-sdio/sprdbt_tty.ko] undefined!` 而整体失败。
+- **NFS 客户端 v3**（`CONFIG_NFS_FS=y` + `CONFIG_NFS_V3=y`）：`/etc/fstab` 用
+  `nfsvers=3,proto=tcp` 挂载 NAS 共享。官方与作者 defconfig 均未开此项，缺了它
+  `mount.nfs` 直接报 `failed to prepare mount: No such device`（内核无 nfs 文件系统）。
+- **板载网口 MAC 固化**：`dts/` 的 `&ethernet` 节点写死
+  `mac-address = [9c 62 ab dd 7d 5c]`，`hisi-femac` 驱动 probe 时经
+  `of_get_mac_address()` 读取。作者原版靠 rootfs 服务从 p3(hwconfig) 读 MAC，
+  换 rootfs 即失效、网卡退回 `eth_hw_addr_random()` 的随机地址；写进设备树后随内核生效。
 
 ---
 
@@ -136,7 +143,7 @@ DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
 | --- | --- | --- | --- |
 | fastboot | 0 | 1M | fastboot.img（**用 Q7 原厂那份**） |
 | bootargs | 1M | 1M | bootargs.img（作者原版，含 U-Boot 环境与 bootcmd） |
-| hwconfig | 2M | 1M | hwconfig.img（`cm311-5s-idgen.exe` 生成，写 MAC） |
+| hwconfig | 2M | 1M | hwconfig.img（`cm311-5s-idgen.exe` 生成；**MAC 已内建在设备树，本项不再是 MAC 生效来源**） |
 | kernel | 3M | 16M | **kernel.img**（本仓产出，见 5.2） |
 | rootfs | 19M | `-`（占满余下 ≈ 7.26 GiB） | rootfs.img |
 
@@ -174,7 +181,8 @@ depmod -a <release>                     # 如需重建依赖
 ### 5.4 刷写顺序
 
 1. 进 U-Boot，确认选了 **mv200（GK6323）** 芯片档；DDR 相关设置不要动。
-2. `fastboot.img` 用 **Q7 原厂**那份；`hwconfig.img` 用 `cm311-5s-idgen.exe` 生成，MAC 填本机 `9C:62:AB:DD:7D:5C`。
+2. `fastboot.img` 用 **Q7 原厂**那份；`hwconfig.img` 用 `cm311-5s-idgen.exe` 生成。
+   MAC 已在设备树内建（`9C:62:AB:DD:7D:5C`），hwconfig 里的 MAC 不再是生效来源，留原值即可。
 3. 按 `分区表_6.18y.xml`（或作者 `first-flash-with-hwconfig.xml`）整机刷写；
    **只换内核时**，可只重刷 `kernel.img` 到 p4（p1/p2/p3 保持原样）。
 4. 首次开机 `resize2fs /dev/mmcblk0p5`。

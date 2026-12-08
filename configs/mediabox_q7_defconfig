@@ -46,6 +46,13 @@ CONFIG_NET=y
 CONFIG_UNIX=y
 CONFIG_PACKET=y
 CONFIG_INET=y
+# NFS 客户端（v3）：本机 /etc/fstab 以 nfsvers=3,proto=tcp 挂载 NAS 共享。
+# 不开则内核里没有 nfs 文件系统，mount.nfs 报：
+#   mount.nfs: failed to prepare mount: No such device
+# NFS_FS 会 select SUNRPC / LOCKD，无需手写；只用 v3，不编 v4 省体积。
+CONFIG_NETWORK_FILESYSTEMS=y
+CONFIG_NFS_FS=y
+CONFIG_NFS_V3=y
 CONFIG_BT=m
 CONFIG_BT_HCIUART=m
 CONFIG_RFKILL=y
