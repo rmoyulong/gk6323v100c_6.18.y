@@ -4,7 +4,7 @@
 [HiSilicon-Development/linux-6.18.y](https://github.com/HiSilicon-Development/linux-6.18.y)
 上的板级适配仓库。
 
-本仓库**只保存板级覆盖文件**（内核配置 + 设备树 + 构建脚本），不重复存放内核源码。
+本仓库**只保存板级覆盖文件**（内核配置 + 设备树 + 构建/打包脚本），不重复存放内核源码。
 内核在构建时从官方仓库拉取，因此本仓库体积很小、内核升级只需改一个 ref。
 
 ---
@@ -41,10 +41,18 @@
 │   └── mediabox_q7_defconfig            内核配置（基于官方 cm311_5s_defconfig）
 ├── dts/
 │   └── gk6323v100c-mediabox-q7.dts      板级设备树（1 GiB 适配）
+├── drivers-external/
+│   ├── README.uwe5621ds.md              UWE5621DS 树外无线驱动接入说明
+│   └── uwe5621/                         驱动源码落地目录（用脚本拉取）
+├── firmware-external/
+│   └── uwe5621/                         固件落地目录（wcnmodem.bin + 校准 ini）
 ├── manifest/
 │   └── default.xml                      可选的 repo 同步清单
 ├── scripts/
-│   └── build-kernel.sh                  本地构建脚本
+│   ├── build-kernel.sh                  本地构建脚本（补丁 + 打包全流程）
+│   ├── fetch-uwe5622.sh                 拉取并打补丁 UWE5621DS 树外驱动
+│   ├── mk-images.sh                     打 boot.img / dtbo.img（可对已有产物重打包）
+│   └── patch-dtb-fallback.sh            给内核插 DTB 兜底启动代码
 ├── docs/
 │   └── Q7-适配清单.md                    板级差异、待确认项与验证方法
 └── README.md
@@ -56,12 +64,18 @@
 
 ### 方式一：GitHub Actions（推荐）
 
-推送到 `main` 即自动构建，或在 Actions 页手动 `Run workflow`（可指定内核 ref）。
+推送到 `main` / `master` 即自动构建，或在 Actions 页手动 `Run workflow`（可指定内核 ref）。
 产物 `gk6323v100c-mediabox-q7-<版本>.tar.gz` 内含：
 
-- `Image` — 内核镜像
+- `boot.img` — **legacy uImage，可直接刷** `/dev/mmcblk0p15`
+- `dtbo.img` — 2 MiB，可直接刷 `/dev/mmcblk0p10`
+- `Image` — 裸内核，仅供核对（**不能直接刷**，bootm 不认）
 - `gk6323v100c-mediabox-q7.dtb` — 板级设备树
 - `modules/` — 内核模块，**含 `gk-vdec.ko` 无状态硬解驱动**
+
+> 本机 U-Boot 的启动命令是 `bootm 0x04000000`，只认 legacy uImage 或 FIT。直接刷
+> 裸 `Image` 会停在 `Wrong Image Format for bootm command`。用 `scripts/mk-images.sh`
+> 可对已有的 `Image` + `.dtb` 重打包，**不需要重编内核**。
 
 ### 方式二：本地
 
@@ -69,13 +83,14 @@
 ./scripts/build-kernel.sh /path/to/workdir
 ```
 
-首次执行会在该目录 `git clone --depth=1` 官方内核，随后覆盖板级文件并编译。
-需要宿主机装有 `gcc-aarch64-linux-gnu`、`bc bison flex`、`libssl-dev libelf-dev`、
-`device-tree-compiler`、`u-boot-tools`。
+首次执行会在该目录 `git clone --depth=1` 官方内核，随后应用 DTB 兜底补丁、覆盖板级
+文件、编译，并自动打成本仓库的两个可刷镜像。需要宿主机装有 `gcc-aarch64-linux-gnu`、
+`bc bison flex`、`libssl-dev libelf-dev`、`device-tree-compiler`、`u-boot-tools`。
 
 > 若改用官方的 `repo` + `build/kernel.py` 体系，把 `configs/` 与 `dts/` 两个文件
 > 拷进内核树的对应目录，并注意 `kernel.py` 内置的板级校验只认 `cm311-5s` /
 > `cm311-3` 等机型，需自行扩一个 `mediabox-q7` 条目，或直接使用本仓库脚本绕开。
+> 更要注意它的**分区落位假设与本机不同**（见第 5 节）。
 
 ---
 
@@ -92,17 +107,18 @@
 
 ---
 
-## 5. 待确认项（动手刷机前必须核对）
+## 5. 刷机前必须核对的两件事（已确认其一）
 
-详见 [docs/Q7-适配清单.md](docs/Q7-适配清单.md)。三项高优先级：
+详见 [docs/Q7-适配清单.md](docs/Q7-适配清单.md)。
 
-1. **本机 U-Boot 的分区布局与 `bootcmd`**：官方 `blkdevparts` 为
-   `1M(fastboot),1M(bootargs),1M(hwconfig),16M(kernel),-(rootfs)`，
-   `root=/dev/mmcblk0p5`。本机若为其它布局，`root=` 与分区名必须改。
-2. **板载无线芯片型号**：需拆机看丝印。官方同期提供 `mt7668` 驱动源码仓库；
-   若本机确为 MT7668，可直接接入。
-3. **LED 与 Wi-Fi 复位 GPIO**：设备树中沿用 CM311-5S 参考值
-   （红灯 `GPIO5_0`、绿灯 `GPIO5_4`、Wi-Fi 复位 `GPIO4_3`），待主板照片核对。
+1. **本机用的是原厂 18 分区布局**（内核 p15、dtb p10、rootfs p18，`root=/dev/mmcblk0p18`），
+   与官方的 5 分区（内核 p4 16 MiB、`root=/dev/mmcblk0p5`）完全不同。
+   **不要套用官方 `kernel.py` / `update.sh` 的落位**，用本仓库脚本产出的
+   `boot.img` / `dtbo.img` 刷 p15 / p10。
+2. **板载无线芯片已确认为 UNISOC UWE5621DS**（主板照片 + 规格书）。该芯片不在
+   Linux 主线，走树外 ko + 外置固件，接入说明见 `drivers-external/README.uwe5621ds.md`。
+3. **LED GPIO 待核对**：设备树沿用 CM311-5S 参考值（红灯 `GPIO5_0`、绿灯 `GPIO5_4`），
+   Wi-Fi 复位 `GPIO4_3` 走同一 SoC 同一 SDIO 槽位、按可信值采用。
 
 ---
 

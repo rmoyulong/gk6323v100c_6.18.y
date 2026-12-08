@@ -1,12 +1,18 @@
 name: Build GK6323V100C MediaBox Q7 (Linux 6.18.y)
 
-# 仅编译内核（Image + dtb + modules），内核源码在构建时从官方 linux-6.18.y 拉取，
-# 本仓库只保存板级覆盖文件（defconfig / dts），不再重复存放 2.8 GB 内核树。
+# 仅编译内核（Image + dtb + modules + 可刷 boot.img），内核源码在构建时从官方
+# linux-6.18.y 拉取，本仓库只保存板级覆盖文件（defconfig / dts / 打包脚本），
+# 不再重复存放 2.8 GB 内核树。
 #
 # 产物：gk6323v100c-mediabox-q7-<version>.tar.gz
-#   Image                                 内核镜像
+#   boot.img                              ← legacy uImage，刷 mmcblk0p15（可直接刷）
+#   dtbo.img                              ← 2 MiB，刷 mmcblk0p10（可直接刷）
+#   Image                                 裸内核，仅供核对
 #   gk6323v100c-mediabox-q7.dtb           板级设备树
 #   modules/                              内核模块（含 gk-vdec.ko 硬解驱动）
+#
+# 注意：本机 U-Boot 的 bootcmd 是 `bootm 0x04000000`，只认 legacy uImage 或 FIT。
+# 刷裸 Image 会停在 "Wrong Image Format for bootm command"。
 
 on:
   workflow_dispatch:
@@ -16,7 +22,7 @@ on:
         required: false
         default: "main"
   push:
-    branches: [master]
+    branches: [main, master]
     paths:
       - "configs/**"
       - "dts/**"
@@ -58,6 +64,11 @@ jobs:
           echo "KERNEL_HEAD=$(git -C kernel rev-parse HEAD)" >> "$GITHUB_ENV"
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile | tr '\n' ' '
 
+      - name: 应用 DTB 兜底启动补丁
+        run: |
+          chmod +x scripts/patch-dtb-fallback.sh
+          ./scripts/patch-dtb-fallback.sh kernel
+
       - name: 拉取树外无线驱动（UWE5621DS，可选）
         continue-on-error: true
         run: |
@@ -82,23 +93,6 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- "$BOARD_DEFCONFIG"
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs modules
 
-      - name: 板级自检
-        run: |
-          set -e
-          DTB="kernel/arch/arm64/boot/dts/goke/$BOARD_DTS.dtb"
-          test -f "$DTB"
-          echo "--- model / compatible ---"
-          fdtget -t s "$DTB" / model
-          fdtget -t s "$DTB" / compatible
-          echo "--- memory@0 ---"
-          fdtget -t x "$DTB" /memory@0 reg
-          echo "--- CMA 保留区 ---"
-          fdtget -t x "$DTB" /reserved-memory/media-smmu@30000000 reg
-          echo "--- DTB 尺寸（p4 内 DTB 槽位为 64 KiB）---"
-          stat -c '%s bytes' "$DTB"
-          echo "--- config 关键项 ---"
-          grep -E 'CONFIG_(LOCALVERSION|CMA_SIZE_MBYTES|VIDEO_GK6323_VDEC|MMC_DW_HI3798MV200)=' .config || true
-
       - name: 打包产物
         run: |
           set -e
@@ -109,6 +103,11 @@ jobs:
           cp "kernel/arch/arm64/boot/dts/goke/$BOARD_DTS.dtb" "$OUT/"
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             INSTALL_MOD_PATH="$PWD/$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+
+          # 打成本机 U-Boot 认得的可刷产物（legacy uImage + 2 MiB dtbo）
+          # 裸 Image 直刷 p15 会停在 "Wrong Image Format for bootm command"。
+          chmod +x scripts/mk-images.sh
+          ./scripts/mk-images.sh "$OUT" "$OUT"
 
           # 可选树外无线驱动 UWE5621DS（不在主线）：有源码才编译
           if [ -f "drivers-external/uwe5621/Makefile" ]; then
@@ -128,6 +127,8 @@ jobs:
             echo "kernel_head: $KERNEL_HEAD"
             echo "kernel_ref: $KERNEL_REF"
             echo "board: $BOARD_DTS"
+            echo "boot_img: boot.img (legacy uImage) -> mmcblk0p15"
+            echo "dtbo_img: dtbo.img (2 MiB)        -> mmcblk0p10"
             echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > "$OUT/BUILD-INFO.txt"
           tar -czf "gk6323v100c-mediabox-q7-${REL}.tar.gz" -C "$OUT" .

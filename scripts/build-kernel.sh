@@ -29,6 +29,14 @@ if [[ ! -d "$KERNEL/.git" ]]; then
     git clone --depth=1 --branch "$KERNEL_REF" "$KERNEL_REPO" "$KERNEL"
 fi
 
+# ---------------------------------------------------------------------------
+# DTB 兜底启动补丁：必须在内核编译**之前**打。
+# 本机 bootcmd 是 `bootm 0x04000000`，没有第三个 fdt 参数，内核拿不到有效
+# 设备树；这段补丁让内核改用固定地址 0x03FFC000（p10 加载地址）。
+# ---------------------------------------------------------------------------
+echo "== 应用 DTB 兜底启动补丁"
+"$ROOT/scripts/patch-dtb-fallback.sh" "$KERNEL"
+
 echo "== 覆盖板级配置与设备树"
 cp "$ROOT/configs/$BOARD_DEFCONFIG" "$KERNEL/arch/arm64/configs/"
 cp "$ROOT/dts/$BOARD_DTS.dts" "$KERNEL/arch/arm64/boot/dts/goke/"
@@ -69,6 +77,13 @@ else
     echo "== 未发现 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
     echo "   先执行 ./scripts/fetch-uwe5622.sh 拉取并打补丁（见 drivers-external/README.uwe5621ds.md）"
 fi
+
+# ---------------------------------------------------------------------------
+# 打包成 U-Boot 认得的可刷产物：boot.img（legacy uImage）+ dtbo.img（2 MiB）
+# 裸 Image 刷进 p15 会停在 "Wrong Image Format for bootm command"。
+# ---------------------------------------------------------------------------
+echo "== 打包可刷产物"
+"$ROOT/scripts/mk-images.sh" "$OUT" "$OUT"
 
 echo "== 产物在 $OUT"
 ls -l "$OUT" "$OUT/modules/lib/modules"
