@@ -149,12 +149,35 @@ patch_fw_name() {
 # 注意 CUSTOMIZE_WIFI_CFG_PATH 在 rf_marlin3.c 里是「目录」：驱动会在其后 strcat
 # 动态文件名 wifi_%8x_%dant.ini（实测 chipid 0x56630001、3 天线 -> wifi_56630001_3ant.ini），
 # 所以这里只能给目录、不能给 $(src)/文件（运行时不存在源码树，且会被再拼一次文件名）。
+#
+# wcnmodem.bin 有两条取固件路径，必须同时落在 /lib/firmware/uwe5621ds/：
+#   ① request_firmware(WCN_FW_NAME)：坑二已把名字改成 "uwe5621ds/wcnmodem.bin"，
+#      内核固件加载器以 /lib/firmware/ 为搜索根，直接命中子目录；
+#   ② 直读分支 load_firmware_data_path(wcn_fw_path[0] + WCN_FW_NAME)：
+#      上游把 wcn_fw_path[0] 定义成 "/lib/firmware/uwe5622/"，拼上带前缀的名字会变成
+#      /lib/firmware/uwe5622/uwe5621ds/wcnmodem.bin（双前缀、打不开）。
+# 正解是把上游 UNISOC_FW_PATH_CONFIG 就地改成搜索根 "/lib/firmware/"（不能在文件头 export
+# 同名变量——原 Makefile 后段的 := 会把它覆盖回去），于是 ② 也拼成
+# /lib/firmware/ + uwe5621ds/wcnmodem.bin，两条路径一次命中。
 patch_cus_config() {
     local mk="$DEST/Makefile"
+    [[ -f "$mk" ]] || { warn "未找到 $mk（当心目录改名），跳过：UNISOC_WIFI_CUS_CONFIG 与固件搜索根"; return 0; }
+
+    # ini 目录（顶层 Makefile 原本无同名定义，头部 export 即可被子 Makefile 消费）
     ensure_head "$mk" 'UNISOC_WIFI_CUS_CONFIG' \
 "# GK6323V100C: 校准 ini 查找目录（运行时），驱动再拼 wifi_<chipid>_<n>ant.ini。
 # 见 README §5 坑三。该值是目录，不是文件。
 export UNISOC_WIFI_CUS_CONFIG := /lib/firmware/${FW_DIR}"
+
+    # wcnmodem.bin 直读分支搜索根：上游 /lib/firmware/uwe5622/ -> /lib/firmware/
+    if grep -q 'UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/uwe5622/"' "$mk"; then
+        sed -i 's#UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/uwe5622/"#UNISOC_FW_PATH_CONFIG := "/lib/firmware/"#' "$mk"
+        say "  已修正 wcnmodem 直读搜索根：/lib/firmware/uwe5622/ -> /lib/firmware/（与带前缀固件名配合）"
+    elif grep -q 'UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/"' "$mk"; then
+        say "  wcnmodem 直读搜索根已是 /lib/firmware/，跳过"
+    else
+        warn "  未匹配到上游 UNISOC_FW_PATH_CONFIG 定义，请人工核对顶层 Makefile"
+    fi
     return 0
 }
 
@@ -174,17 +197,18 @@ fi
 # ---------------------------------------------------------------------------
 step "4/4 后续步骤"
 cat <<EOF
-固件放置（进 rootfs，不进 Image）：
+固件放置（进 rootfs，不进 Image）：只需以下两个文件
   /lib/firmware/${FW_DIR}/${FW_NAME}
   /lib/firmware/${FW_DIR}/${FW_INI}
-  来源优先取本机原厂安卓固件的 /vendor/etc/firmware。
+  （wifi.cfg 为原厂老驱动所用，本社区驱动不读，无需放入；rtl/mt76xx 是 USB 网卡固件，勿拷）
+  来源：原厂固件的 /vendor/firmware、/vendor/etc/firmware 或 rootfs 的 lib/firmware/。
   也可放进 firmware-external/uwe5621/，构建后随 rootfs 分发。
 
-编码：
+编码（前置：内核 defconfig 需含 CONFIG_RTC_CLASS=y，树外 sprdbt_tty.ko 引用 rtc_time64_to_tm）：
   ./scripts/build-kernel.sh          # 检测到 drivers-external/uwe5621/Makefile 会自动编 ko
 
 板端加载时序（顺序不可颠倒，中间等 2~3 秒）：
-  insmod uwe5621_bsp_sdio.ko ; sleep 3
+  insmod uwe5622_bsp_sdio.ko ; sleep 3
   modprobe mac80211 cfg80211 ; insmod sprdwl_ng.ko
   insmod sprdbt_tty.ko ; modprobe hci_uart
 

@@ -151,15 +151,25 @@ jobs:
               CONFIG_TTY_OVERY_SDIO=m \
               modules 2>&1 | tee -a "$LOG"
             mkdir -p "$MODTREE/extra/uwe5621"
-            for ko in uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
+            # WCN 核心模块名 = <BSP_CHIP_ID>_bsp_sdio。走上游 dkms.conf 的
+            # CONFIG_AW_WIFI_DEVICE_UWE5622=y 时 BSP_CHIP_ID=uwe5622，即 uwe5622_bsp_sdio.ko；
+            # 个别平台宏仍产出 uwe5621_bsp_sdio.ko，两个名字都收。
+            for ko in uwe5622_bsp_sdio.ko uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
               f="$(find drivers-external/uwe5621 -name "$ko" -print -quit)"
-              [ -n "$f" ] || { echo "缺少树外模块 $ko" >&2; exit 1; }
-              cp -f "$f" "$MODTREE/extra/uwe5621/"
+              if [ -z "$f" ]; then
+                # BSP 两个候选名允许缺一个，缺的那个跳过；其余模块缺一个即失败
+                case "$ko" in uwe562?_bsp_sdio.ko) continue ;; esac
+                echo "缺少树外模块 $ko" >&2; exit 1
+              fi
+              cp -f "$f" "$MODTREE/extra/uwe5621/$ko"
               aarch64-linux-gnu-strip --strip-unneeded "$MODTREE/extra/uwe5621/$ko" || true
               echo "  + extra/uwe5621/$ko" | tee -a "$LOG"
             done
+            # BSP 两个候选名至少命中一个
+            ls "$MODTREE/extra/uwe5621"/*_bsp_sdio.ko >/dev/null 2>&1 \
+              || { echo "缺少树外模块 uwe562?_bsp_sdio.ko" >&2; exit 1; }
             depmod -b "$OUT/modules" "$REL"
-            echo "  depmod 已含 uwe5621_bsp_sdio / sprdwl_ng / sprdbt_tty" | tee -a "$LOG"
+            echo "  depmod 已含 uwe562?/uwe5622_bsp_sdio / sprdwl_ng / sprdbt_tty" | tee -a "$LOG"
           else
             echo "== 无 drivers-external/uwe5621/Makefile，跳过树外无线驱动" | tee -a "$LOG"
           fi
@@ -221,7 +231,7 @@ jobs:
             gk6323v100c-*.tar.gz
             out/BUILD-INFO.txt
           if-no-files-found: error
-  
+
       - name: 生成发布说明
         run: |
           cat > out/release_notes.md <<EOF

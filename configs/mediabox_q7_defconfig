@@ -35,6 +35,11 @@ CONFIG_DEVFREQ_GOV_USERSPACE=m
 CONFIG_HISI_THERMAL=y
 CONFIG_NVMEM=y
 CONFIG_NVMEM_HI3798MV310_OTP=y
+# RTC 子系统：drivers/rtc/lib.o 导出 rtc_time64_to_tm，树外 sprdbt_tty.ko 引用该符号。
+# menuconfig RTC_CLASS 内带 select RTC_LIB，故置 y 即连带编入 lib.o 并导出该符号。
+# 不开则树外驱动在 modpost 报：
+#   ERROR: modpost: "rtc_time64_to_tm" [tty-sdio/sprdbt_tty.ko] undefined!
+CONFIG_RTC_CLASS=y
 CONFIG_REGULATOR=y
 CONFIG_REGULATOR_HI3798MV310=y
 CONFIG_NET=y

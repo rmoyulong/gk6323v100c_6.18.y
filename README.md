@@ -121,6 +121,10 @@ DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
 - **`histb-venc` / `histb-vpss` / `histb-jpgd` / `histb-png`** 视频编码与图像硬解。
 - **USB 音频**（`snd-usb-audio`）：官方 `cm311_5s_defconfig` 未开此项，本仓 defconfig
   已补 `CONFIG_SND_USB=y` + `CONFIG_SND_USB_AUDIO=m`，外接 USB 声卡可识别。
+- **RTC 子系统**（`CONFIG_RTC_CLASS=y`）：树外 `sprdbt_tty.ko`（蓝牙）引用内核导出符号
+  `rtc_time64_to_tm`，它定义在 `drivers/rtc/lib.c`、只在该 `CONFIG_RTC_LIB` 下编译，
+  而 `menuconfig RTC_CLASS` 内含 `select RTC_LIB`。未开此项时树外编译会在 modpost
+  报 `"rtc_time64_to_tm" [tty-sdio/sprdbt_tty.ko] undefined!` 而整体失败。
 
 ---
 

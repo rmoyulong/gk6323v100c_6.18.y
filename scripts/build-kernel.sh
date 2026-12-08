@@ -99,7 +99,7 @@ make -C "$KERNEL" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
 # 不能反过来用 make -C <驱动目录>：那样 kbuild 不介入，顶层 Makefile 里的
 # $(src) 为空，会报 `cd: can't cd to /unisocwcn/` 与 `No rule to make target`。
 # 三个 CONFIG 与上游 dkms.conf 的 MAKE 行保持一致：
-#   CONFIG_AW_WIFI_DEVICE_UWE5622=y 选中 unisocwcn WCN 核心（产出 uwe5621_bsp_sdio）
+#   CONFIG_AW_WIFI_DEVICE_UWE5622=y 选中 unisocwcn WCN 核心（产出 uwe5622_bsp_sdio）
 #   CONFIG_WLAN_UWE5622=m            产出 sprdwl_ng（Wi-Fi）
 #   CONFIG_TTY_OVERY_SDIO=m          产出 sprdbt_tty（蓝牙 TTY over SDIO）
 # 传的是 UWE5622 选择宏，与坑一守卫强制置 n 的 UWE5621 宏不冲突。
@@ -117,20 +117,27 @@ if [[ -f "$EXT_DRV/Makefile" ]]; then
         modules
 
     # 装进模块树 extra/uwe5621/，随 modules.tar.gz 一起进 rootfs
+    # WCN 核心模块名 = <BSP_CHIP_ID>_bsp_sdio：走上游 dkms.conf 的
+    # CONFIG_AW_WIFI_DEVICE_UWE5622=y 时为 uwe5622_bsp_sdio.ko（个别平台宏产出 uwe5621_*）。
     install -d "$MODTREE/extra/uwe5621"
-    for ko in uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
+    for ko in uwe5622_bsp_sdio.ko uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
         src_ko="$(find "$EXT_DRV" -name "$ko" -print -quit)"
-        [[ -n "$src_ko" ]] || { echo "错误：树外驱动缺少 $ko" >&2; exit 1; }
-        cp -f "$src_ko" "$MODTREE/extra/uwe5621/"
+        if [[ -z "$src_ko" ]]; then
+            case "$ko" in uwe562?_bsp_sdio.ko) continue ;; esac
+            echo "错误：树外驱动缺少 $ko" >&2; exit 1
+        fi
+        cp -f "$src_ko" "$MODTREE/extra/uwe5621/$ko"
         if command -v "${CROSS_COMPILE}strip" >/dev/null 2>&1; then
             "${CROSS_COMPILE}strip" --strip-unneeded "$MODTREE/extra/uwe5621/$ko" || true
         fi
         echo "  + extra/uwe5621/$ko"
     done
+    ls "$MODTREE/extra/uwe5621"/*_bsp_sdio.ko >/dev/null 2>&1 \
+        || { echo "错误：树外驱动缺少 uwe562?_bsp_sdio.ko" >&2; exit 1; }
 
     # 重建 depmod，把三个树外模块加进 modules.dep
     depmod -b "$OUT/modules" "$REL"
-    echo "  depmod 已更新（含 uwe5621_bsp_sdio / sprdwl_ng / sprdbt_tty）"
+    echo "  depmod 已更新（含 uwe562?/uwe5622_bsp_sdio / sprdwl_ng / sprdbt_tty）"
 else
     echo "== 未发现 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
     echo "   先执行 ./scripts/fetch-uwe5622.sh 拉取（见 drivers-external/README.uwe5621ds.md）"
