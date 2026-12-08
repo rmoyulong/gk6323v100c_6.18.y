@@ -23,7 +23,7 @@
 | `model` | `China Mobile CM311-5S-ZG` | `Sumavision MediaBox Q7 (GK6323V100C, 1 GiB)` |
 | 可见内存 | 1792 MiB（`0x70000000`） | **1 GiB（`0x40000000`）** |
 | 媒体 CMA | 384 MiB（`0x30000000..0x47ffffff`） | **256 MiB（`0x30000000..0x3fffffff`）** |
-| 内核/模块版本串 | `6.18.67-cm311-5s` | **`mediabox_q7_6.18.67`**（命令行注入 `KERNELRELEASE`，`CONFIG_LOCALVERSION` 置空） |
+| 内核/模块版本串 | `6.18.67-cm311-5s` | **`6.18.67-mediabox_q7`**（板名作后缀：depmod 只认以 `数字.数字` 开头的版本串；命令行注入 `KERNELRELEASE`，`CONFIG_LOCALVERSION` 置空） |
 | `CONFIG_CMA_SIZE_MBYTES` | 384 | 256 |
 | 内核命令行 | 官方 5 分区 | **作者 5 分区**（`root=/dev/mmcblk0p5`） |
 
@@ -159,7 +159,7 @@ p4 整分区（16 MiB）是一枚自解压 uImage（`-A arm -O u-boot -T standal
 
 ### 5.3 模块
 
-`modules.tar.gz` 解包即落在 `lib/modules/<release>/`（release 为 `6.18.67-mediabox-q7`）：
+`modules.tar.gz` 解包即落在 `lib/modules/<release>/`（release 为 `6.18.67-mediabox_q7`）：
 
 ```bash
 tar -xzf modules.tar.gz -C /            # 板端

@@ -3,11 +3,12 @@ name: Build GK6323V100C MediaBox Q7 (Linux 6.18.y, 大分区 bundle)
 # 用官方 linux-6.18.y 内核源码，套本仓的板级配置与设备树，编出 6.18 内核，
 # 并打成「大分区（作者/官方 5 分区）」布局的 p4 kernel.img 与 modules.tar.gz。
 #
-# 版本串统一为 mediabox_q7_<内核版本>（如 mediabox_q7_6.18.67），由
+# 版本串统一为 <内核版本>-mediabox_q7（如 6.18.67-mediabox_q7），由
 # scripts/kernel-release.sh 算出、在命令行以 KERNELRELEASE=... 注入，因此
 # uname -r、模块 vermagic、/lib/modules 目录名三者完全一致。
+# 板名作后缀是硬约束：depmod 只认以「数字.数字」开头的版本串。
 #
-# 产物：gk6323v100c-<版本>.tar.gz（例：gk6323v100c-mediabox_q7_6.18.67.tar.gz）
+# 产物：gk6323v100c-<版本>.tar.gz（例：gk6323v100c-6.18.67-mediabox_q7.tar.gz）
 #   kernel.img        ← 16 MiB，整刷 mmcblk0p4（大分区 bundle，开箱可刷）
 #   modules.tar.gz     ← 解进 rootfs 的 /lib/modules/<release>/（含 snd-usb-audio.ko）
 #   Image             裸内核，仅供核对
@@ -42,7 +43,7 @@ env:
   KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'main' }}
   BOARD_DTS: gk6323v100c-mediabox-q7
   BOARD_DEFCONFIG: mediabox_q7_defconfig
-  RELEASE_PREFIX: mediabox_q7
+  RELEASE_SUFFIX: mediabox_q7
   ARCH: arm64
   CROSS_COMPILE: aarch64-linux-gnu-
 
@@ -207,25 +208,6 @@ jobs:
         with:
           name: gk6323v100c-mediabox-q7_6.18
           path: |
-            gk6323v100c-mediabox_q7_*.tar.gz
+            gk6323v100c-*.tar.gz
             out/BUILD-INFO.txt
           if-no-files-found: error
-
-      - name: Create Release and upload
-        uses: ncipollo/release-action@v1
-        with:
-          allowUpdates: true
-          replacesArtifacts: true
-          artifactErrorsFailBuild: true
-          tag: mediabox-q7-6.18-latest
-          name: mediabox-q7-${{ env.KERNEL_RELEASE }}
-          artifacts: |
-            out/*.img
-            out/*.tar.gz            
-            out/*.dtb
-          body: |
-
-            **🧊 内核模块信息**
-
-            - ➦ 💻 固件平台：arm64-linux GK6323V100C（四核 64 位 ARM Cortex-A55）
-            - ➦ 🚀 内核版本：${{ env.KERNEL_RELEASE }}（视讯Q7 国科6323v100c版本）

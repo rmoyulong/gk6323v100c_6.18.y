@@ -5,10 +5,12 @@
 # 产出「大分区（作者/官方 5 分区）」布局的 p4 kernel.img 与 modules.tar.gz。
 # 与 .github/workflows/build-kernel.yml 等价，供没有 CI 的环境使用。
 #
-# 内核 / 模块版本串统一为 mediabox_q7_<内核版本>，例如 mediabox_q7_6.18.67
-# （= uname -r = 模块 vermagic = /lib/modules 目录名）。做法见
-# scripts/kernel-release.sh：命令行接管 KERNELRELEASE，因此下面每一次
-# make 都必须带上 KERNELRELEASE="$REL"，漏掉会导致版本串不一致。
+# 内核 / 模块版本串统一为 <内核版本>-mediabox_q7，例如 6.18.67-mediabox_q7
+# （= uname -r = 模块 vermagic = /lib/modules 目录名）。板名必须作后缀：
+# depmod 只接受以「数字.数字」开头的版本串，写成 mediabox_q7_6.18.67 会在
+# modules_install 最后一步报 Bad version passed。做法见 scripts/kernel-release.sh：
+# 命令行接管 KERNELRELEASE，因此下面每一次 make 都必须带上
+# KERNELRELEASE="$REL"，漏掉会导致版本串不一致。
 #
 # 用法：
 #   ./scripts/build-kernel.sh /path/to/工作目录
@@ -25,7 +27,7 @@ KERNEL_REF=${KERNEL_REF:-main}
 BOARD_DTS=gk6323v100c-mediabox-q7
 BOARD_DEFCONFIG=mediabox_q7_defconfig
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
-RELEASE_PREFIX=${RELEASE_PREFIX:-mediabox_q7}
+RELEASE_SUFFIX=${RELEASE_SUFFIX:-mediabox_q7}
 
 mkdir -p "$WORK"
 WORK=$(CDPATH= cd -- "$WORK" && pwd)
@@ -39,8 +41,8 @@ if [[ ! -d "$KERNEL/.git" ]]; then
     git clone --depth=1 --branch "$KERNEL_REF" "$KERNEL_REPO" "$KERNEL"
 fi
 
-# 统一版本串：mediabox_q7_<内核版本>。必须在任何一次 make 之前算好。
-REL=$(RELEASE_PREFIX="$RELEASE_PREFIX" bash "$ROOT/scripts/kernel-release.sh" "$KERNEL")
+# 统一版本串：<内核版本>-mediabox_q7。必须在任何一次 make 之前算好。
+REL=$(RELEASE_SUFFIX="$RELEASE_SUFFIX" bash "$ROOT/scripts/kernel-release.sh" "$KERNEL")
 echo "== 内核版本串：$REL（模块目录 lib/modules/$REL）"
 
 # ---------------------------------------------------------------------------

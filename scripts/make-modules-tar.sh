@@ -8,12 +8,12 @@
 #     tar -xzf modules.tar.gz -C /path/rootfs  # 在别处做 rootfs 时
 #
 # 用法：
-#   ./make-modules-tar.sh <模块来源> <输出 modules.tar.gz> [--release mediabox_q7_6.18.67]
+#   ./make-modules-tar.sh <模块来源> <输出 modules.tar.gz> [--release 6.18.67-mediabox_q7]
 #
 # <模块来源> 支持三种形态，脚本自动识别：
-#   1) /usr/lib/modules 那样的父目录（下面直接是 mediabox_q7_6.18.67 等 release 目录）；
+#   1) /usr/lib/modules 那样的父目录（下面直接是 6.18.67-mediabox_q7 等 release 目录）；
 #   2) 某个 rootfs / 系统根（下面有 lib/modules/）；
-#   3) 直接就是 mediabox_q7_6.18.67 这个 release 目录。
+#   3) 直接就是 6.18.67-mediabox_q7 这个 release 目录。
 #
 # 只打包选中的那一个 release，同级的其它 release（例如别的机型的 6.18.67-xxx，
 # 或 7.4 线的 7.4.0-rc3-xxx）不会被带进来。
@@ -101,7 +101,7 @@ fi
 if [ -f "$RELDIR/modules.dep" ]; then
     echo "依赖表    : 已随目录带上 modules.dep"
 else
-    echo "依赖表    : 目录里没有 modules.dep，首次开机请在目标端执行 depmod -a $RELEASE"
+    echo "依赖表    : 目录里没有 modules.dep，首次开机请在目标端执行 depmod -a"
 fi
 
 STAGE=$(mktemp -d)
