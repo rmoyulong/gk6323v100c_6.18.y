@@ -46,6 +46,7 @@ env:
   RELEASE_SUFFIX: mediabox_q7
   ARCH: arm64
   CROSS_COMPILE: aarch64-linux-gnu-
+  KERNEL_RELEASE_INFO: "none"
 
 jobs:
   build:
@@ -193,6 +194,8 @@ jobs:
           } > "$OUT/BUILD-INFO.txt"
           tar -czf "gk6323v100c-${REL}.tar.gz" -C "$OUT" .
           ls -l "gk6323v100c-${REL}.tar.gz" "$OUT"
+          
+           echo "KERNEL_RELEASE_INFO=$REL" >> $GITHUB_ENV
 
       - name: 上传构建日志（失败时）
         if: failure()
@@ -211,21 +214,21 @@ jobs:
             gk6323v100c-*.tar.gz
             out/BUILD-INFO.txt
           if-no-files-found: error
-
+  
       - name: 发布新版本
         uses: ncipollo/release-action@v1
         with:
-        allowUpdates: true
-        replacesArtifacts: true
-        artifactErrorsFailBuild: true
-        tag: mediabox-q7-6.18-latest
-        name: mediabox-q7-${{ env.KERNEL_RELEASE }}
-        artifacts: |
-          out/*.img
-          out/*.tar.gz
-          out/*.dtb
-          out/Image
-        body: |
-          **🧊 内核模块信息**
-          - ➦ 💻 固件平台：arm64-linux GK6323V100C（四核 64 位 ARM Cortex-A55）
-          - ➦ 🚀 内核版本：${{ env.KERNEL_RELEASE }}（视讯Q7 国科6323v100c版本）
+          allowUpdates: true
+          replacesArtifacts: true
+          artifactErrorsFailBuild: true
+          tag: mediabox-q7-6.18-latest
+          name: mediabox-q7-${{ env.KERNEL_RELEASE_INFO }}
+          artifacts: |
+            out/*.img
+            out/*.tar.gz
+            out/*.dtb
+            out/Image
+          body: |
+            **🧊 内核模块信息**
+            - ➦ 💻 固件平台：arm64-linux GK6323V100C（四核 64 位 ARM Cortex-A55）
+            - ➦ 🚀 内核版本：${{ env.KERNEL_RELEASE_INFO }}（视讯Q7 国科6323v100c版本）
