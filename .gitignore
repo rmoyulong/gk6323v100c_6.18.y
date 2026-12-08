@@ -1,0 +1,8 @@
+# 本地构建产物
+/work/
+/out/
+*.tar.gz
+
+# 编辑器
+*.swp
+.DS_Store

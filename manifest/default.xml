@@ -1,1 +1,20 @@
-default
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  repo 同步清单（可选，用于本地整树构建）。
+
+  用法：
+    repo init -u <本仓库地址> -b main -m manifest/default.xml
+    repo sync -j$(nproc)
+
+  随后按 README 覆盖板级配置与设备树，或将 configs/ 与 dts/ 内容拷入 kernel/。
+
+  注意：本清单把 kernel 指向官方 linux-6.18.y，不在此仓库内重复保存内核树。
+-->
+<manifest>
+  <remote name="github" fetch="https://github.com/HiSilicon-Development" />
+  <default remote="github" revision="refs/heads/main" sync-j="4" />
+
+  <project name="linux-6.18.y" path="kernel" groups="kernel" />
+  <project name="trusted-firmware-a" path="tf-a" groups="kernel" />
+  <project name="mt7668" path="drivers-ext/mt7668" groups="kernel" />
+</manifest>

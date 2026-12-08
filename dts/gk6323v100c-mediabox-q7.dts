@@ -1,1 +1,239 @@
- 板级设备树（1 GiB 适配）
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Sumavision MediaBox Q7 -- Goke GK6323V100C, 1 GiB DDR / 8 GiB eMMC.
+ *
+ * 基线取自官方 linux-6.18.y 的 gk6323v100c-cm311-5s.dts（中国移动 CM311-5S-ZG，
+ * 2 GiB 开发板），本板两处硬件不同，已按下述方式适配：
+ *
+ *   1) 内存容量：本机物理内存 1 GiB（单颗 CXMT CXDB3ABAM-MK，
+ *      LPDDR4X 8Gbit = 1 GiB），故 memory@0 由 0x70000000(1792 MiB)
+ *      改为 0x40000000(1 GiB)。照抄 2 GiB 会越过物理地址上限，
+ *      触发硬复位（既有实测结论）。
+ *
+ *   2) 媒体 CMA：官方为 1792 MiB 机型预留 384 MiB，区间
+ *      0x30000000..0x47ffffff，末址 0x48000000 已越过 1 GiB 上限
+ *      0x40000000，本机不可用。此处压缩为 256 MiB，区间
+ *      0x30000000..0x3fffffff，恰好收在 1 GiB 边界内。
+ *      若 4K/10-bit 硬解出现 CMA 分配失败，可再下调；CM311 的 384 MiB
+ *      是 2 GiB 机型的余量，1 GiB 机型不宜照搬。
+ */
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include "gk6323v100c.dtsi"
+
+/ {
+	model = "Sumavision MediaBox Q7 (GK6323V100C, 1 GiB)";
+	compatible = "sumavision,mediabox-q7", "goke,gk6323v100c";
+
+	aliases {
+		ethernet0 = &ethernet;
+		mmc0 = &emmc;
+		mmc1 = &sdio;
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * SDIO Wi-Fi 上电复位时序。
+	 *
+	 * 板载无线模组：紫光展锐 UNISOC UWE5621DS（Wi-Fi 802.11 a/b/g/n/ac
+	 * 双频 2T2R 走 SDIO，蓝牙走 UART），模组旁 26 MHz 晶振。
+	 * 与整机规格书（2.4G+5G 2T2R ac + BT）一致。丝印被屏蔽罩纹理
+	 * 覆盖，建议首启后用原安卓 /proc 或模组厂资料最终复核型号。
+	 *
+	 * 复位脚 GPIO4_3、低→高、上电后延时 100 ms，沿用官方
+	 * CM311-5S 对同一 SDIO 槽位 mmc1 的实测时序；该 SoC 的 mmc1 走线
+	 * 固定，GPIO 不随整机型号改变。
+	 *
+	 * 注意：UWE5621DS 不在 Linux 主线，无线 ko 与固件须外置，见
+	 * drivers-external/README.uwe5621ds.md。
+	 */
+	wlan_pwrseq: mmc-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <100>;
+	};
+
+	/* 双色状态灯，GPIO 沿用 CM311-5S 参考值，待主板照片核对。 */
+	leds {
+		compatible = "gpio-leds";
+
+		led-0 {
+			gpios = <&gpio5 4 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			default-state = "on";
+		};
+
+		led-1 {
+			gpios = <&gpio5 0 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STATUS;
+			default-state = "off";
+		};
+	};
+
+	/* 本机物理内存 1 GiB。 */
+	memory@0 {
+		device_type = "memory";
+		reg = <0 0 0 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* U-Boot publishes the BL31 parameter pointers at physical 0. */
+		handoff@0 {
+			reg = <0 0 0 0x1000>;
+			no-map;
+		};
+
+		/* Keep the complete stock BL31 load window out of Linux RAM. */
+		bl31@8020000 {
+			reg = <0 0x08020000 0 0x00200000>;
+			no-map;
+		};
+
+		/* Reusable media CMA pool (256 MiB) for VDH + VPSS + VENC. */
+		media_smmu_mem: media-smmu@30000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x30000000 0 0x10000000>;
+			reusable;
+			linux,cma-default;
+		};
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "MediaBox-Q7-HDMI";
+
+		simple-audio-card,cpu {
+			sound-dai = <&aiao 2>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&hdmi>;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&emmc {
+	bus-width = <8>;
+	max-frequency = <12500000>;
+	non-removable;
+	status = "okay";
+};
+
+&usb2_phy {
+	status = "okay";
+};
+
+&ohci {
+	status = "okay";
+};
+
+&ehci {
+	status = "okay";
+};
+
+&gpio4 {
+	status = "okay";
+};
+
+&gpio5 {
+	status = "okay";
+};
+
+&sdio {
+	/* mmc1 @0xf9c40000，CRG ciu/biu 双时钟 + 复位 0x28c/bit4，见 dtsi。 */
+	bus-width = <4>;
+	/* 起机先压在 25 MHz（展锐 SDIO Wi-Fi 的稳定枚举频率），
+	 * 驱动加载、固件握手成功后再视走线提到 50 MHz。 */
+	max-frequency = <25000000>;
+	mmc-pwrseq = <&wlan_pwrseq>;
+	post-power-on-delay-ms = <100>;
+	/* UWE5621DS 默认走 in-band SDIO 中断（复用 DAT[1]），
+	 * 板上未单独引出 OOB 中断脚时保持此项；若量到独立 HOST_WAKE
+	 * 走线，再改为 interrupts=<...> 的 OOB 方式并删去本行。 */
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	non-removable;
+	no-sd;
+	no-mmc;
+	status = "okay";
+};
+
+&ir {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&vdec {
+	memory-region = <&media_smmu_mem>;
+	status = "okay";
+};
+
+&jpgd {
+	status = "okay";
+};
+
+&png {
+	status = "okay";
+};
+
+&venc {
+	memory-region = <&media_smmu_mem>;
+	status = "okay";
+};
+
+&vpss {
+	memory-region = <&media_smmu_mem>;
+	status = "okay";
+};
+
+&vdp {
+	status = "okay";
+};
+
+&aiao {
+	hisilicon,spdif-tx-channel = <0>;
+	hisilicon,spdif-tx-pad = <0>;
+	status = "okay";
+};
+
+&hdmi {
+	status = "okay";
+};
+
+&ethernet {
+	phy-handle = <&internal_phy>;
+	phy-mode = "mii";
+	status = "okay";
+
+	mdio {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		internal_phy: ethernet-phy@2 {
+			reg = <2>;
+		};
+	};
+};

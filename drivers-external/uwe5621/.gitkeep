@@ -1,0 +1,2 @@
+# 将树外 UWE5621DS 驱动源码（含可被 KERNELDIR 调用的 Makefile）放在本目录。
+# 存在 Makefile 时构建脚本才会编译；见上级 README.uwe5621ds.md。

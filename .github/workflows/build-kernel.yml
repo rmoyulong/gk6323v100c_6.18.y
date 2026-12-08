@@ -1,36 +1,136 @@
-# This is a basic workflow to help you get started with Actions
+name: Build GK6323V100C MediaBox Q7 (Linux 6.18.y)
 
-name: CI
+# 仅编译内核（Image + dtb + modules），内核源码在构建时从官方 linux-6.18.y 拉取，
+# 本仓库只保存板级覆盖文件（defconfig / dts），不再重复存放 2.8 GB 内核树。
+#
+# 产物：gk6323v100c-mediabox-q7-<version>.tar.gz
+#   Image                                 内核镜像
+#   gk6323v100c-mediabox-q7.dtb           板级设备树
+#   modules/                              内核模块（含 gk-vdec.ko 硬解驱动）
 
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "master" branch
-  push:
-    branches: [ "master" ]
-  pull_request:
-    branches: [ "master" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "HiSilicon-Development/linux-6.18.y 的 ref（默认 main）"
+        required: false
+        default: "main"
+  push:
+    branches: [main]
+    paths:
+      - "configs/**"
+      - "dts/**"
+      - "scripts/**"
+      - "drivers-external/**"
+      - ".github/workflows/build-kernel.yml"
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+  contents: read
+
+env:
+  KERNEL_REPO: https://github.com/HiSilicon-Development/linux-6.18.y
+  KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'main' }}
+  BOARD_DTS: gk6323v100c-mediabox-q7
+  BOARD_DEFCONFIG: mediabox_q7_defconfig
+  ARCH: arm64
+  CROSS_COMPILE: aarch64-linux-gnu-
+
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - name: 检出本仓库
+        uses: actions/checkout@v4
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
-
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: 安装交叉编译依赖
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git bc bison flex rsync perl python3 \
+            libssl-dev libelf-dev device-tree-compiler u-boot-tools kmod \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: 拉取官方 linux-6.18.y
+        run: |
+          git clone --depth=1 --branch "$KERNEL_REF" "$KERNEL_REPO" kernel
+          echo "KERNEL_HEAD=$(git -C kernel rev-parse HEAD)" >> "$GITHUB_ENV"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile | tr '\n' ' '
+
+      - name: 覆盖板级配置与设备树
+        run: |
+          set -e
+          cp "configs/$BOARD_DEFCONFIG" kernel/arch/arm64/configs/
+          cp "dts/$BOARD_DTS.dts" kernel/arch/arm64/boot/dts/goke/
+          echo "dtb-\$(CONFIG_ARCH_GOKE) += $BOARD_DTS.dtb" \
+            >> kernel/arch/arm64/boot/dts/goke/Makefile
+          echo "--- goke dts Makefile ---"
+          cat kernel/arch/arm64/boot/dts/goke/Makefile
+
+      - name: 编译内核与模块
+        run: |
+          set -e
+          cd kernel
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- "$BOARD_DEFCONFIG"
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs modules
+
+      - name: 板级自检
+        run: |
+          set -e
+          DTB="kernel/arch/arm64/boot/dts/goke/$BOARD_DTS.dtb"
+          test -f "$DTB"
+          echo "--- model / compatible ---"
+          fdtget -t s "$DTB" / model
+          fdtget -t s "$DTB" / compatible
+          echo "--- memory@0 ---"
+          fdtget -t x "$DTB" /memory@0 reg
+          echo "--- CMA 保留区 ---"
+          fdtget -t x "$DTB" /reserved-memory/media-smmu@30000000 reg
+          echo "--- DTB 尺寸（p4 内 DTB 槽位为 64 KiB）---"
+          stat -c '%s bytes' "$DTB"
+          echo "--- config 关键项 ---"
+          grep -E 'CONFIG_(LOCALVERSION|CMA_SIZE_MBYTES|VIDEO_GK6323_VDEC|MMC_DW_HI3798MV200)=' .config || true
+
+      - name: 打包产物
+        run: |
+          set -e
+          REL="$(make -s -C kernel kernelrelease)"
+          OUT="out"
+          mkdir -p "$OUT/modules"
+          cp kernel/arch/arm64/boot/Image "$OUT/Image"
+          cp "kernel/arch/arm64/boot/dts/goke/$BOARD_DTS.dtb" "$OUT/"
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$PWD/$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
+
+          # 可选树外无线驱动 UWE5621DS（不在主线）：有源码才编译
+          if [ -f "drivers-external/uwe5621/Makefile" ]; then
+            echo "== 编译树外 UWE5621DS 驱动"
+            mkdir -p "$OUT/modules-external"
+            make -C drivers-external/uwe5621 \
+              ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+              KERNELDIR="$PWD/kernel" KSRC="$PWD/kernel" O="$PWD/kernel" modules
+            find drivers-external/uwe5621 -name '*.ko' \
+              -exec cp {} "$OUT/modules-external/" \;
+          else
+            echo "== 无 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
+          fi
+
+          {
+            echo "version: $REL"
+            echo "kernel_head: $KERNEL_HEAD"
+            echo "kernel_ref: $KERNEL_REF"
+            echo "board: $BOARD_DTS"
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$OUT/BUILD-INFO.txt"
+          tar -czf "gk6323v100c-mediabox-q7-${REL}.tar.gz" -C "$OUT" .
+          ls -l "gk6323v100c-mediabox-q7-${REL}.tar.gz" "$OUT"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: gk6323v100c-mediabox-q7-6.18
+          path: |
+            gk6323v100c-mediabox-q7-*.tar.gz
+            out/BUILD-INFO.txt
+          if-no-files-found: error
