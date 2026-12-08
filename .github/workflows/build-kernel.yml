@@ -12,11 +12,11 @@ on:
   workflow_dispatch:
     inputs:
       kernel_ref:
-        description: "HiSilicon-Development/linux-6.18.y 的 ref（默认 main）"
+        description: "HiSilicon-Development/linux-6.18.y 的 ref（默认 master）"
         required: false
-        default: "main"
+        default: "master"
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "configs/**"
       - "dts/**"
@@ -29,7 +29,7 @@ permissions:
 
 env:
   KERNEL_REPO: https://github.com/HiSilicon-Development/linux-6.18.y
-  KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'main' }}
+  KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'master' }}
   BOARD_DTS: gk6323v100c-mediabox-q7
   BOARD_DEFCONFIG: mediabox_q7_defconfig
   ARCH: arm64
