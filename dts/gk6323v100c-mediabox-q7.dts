@@ -36,6 +36,27 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
+
+		/*
+		 * 内核命令行必须写在这里，不能指望 U-Boot 的 bootargs 环境变量。
+		 *
+		 * 本机 bootcmd 是 `bootm 0x04000000`（见 docs/Q7-适配清单.md 第一节）。
+		 * U-Boot 虽然设了 bootargs 环境变量，但以 legacy ATAGS 方式随 uImage 传给
+		 * 内核（x0 里不是设备树）；arm64 内核不使用 ATAGS，只从 /chosen/bootargs
+		 * 取命令行。结果是 2026-12-08 第三次实机引导时 `Kernel command line:` 为空：
+		 *   → 没有 blkdevparts，内核看不到 mmcblk0p1..p18 任何分区；
+		 *   → 没有 root=，最后停在
+		 *     VFS: Cannot open root device "" or unknown-block(0,0): error -19
+		 *     Kernel panic - not syncing: VFS: Unable to mount root fs
+		 *
+		 * 内容逐字取自本机 U-Boot 的 bootargs 环境变量（同日 printenv 实测），
+		 * 仅去掉仅供 Android 使用的 androidboot.* 项：
+		 *   - blkdevparts 必须原样保留。本机分区表由它在 cmdline 里声明，
+		 *     eMMC 上并没有可供内核解析的 MBR/GPT；写错或漏写 = 看不到任何分区。
+		 *   - root=/dev/mmcblk0p18 即第 18 个分区 rootfs（前 17 个与 blkdevparts 一一对应）。
+		 *   - panic=-1 与原厂一致（panic 后不自动重启，避免看门狗复位循环）。
+		 */
+		bootargs = "earlycon=pl011,mmio32,0xf8b00000,115200n8 console=ttyAMA0,115200n8 console=tty0 clk_ignore_unused net.ifnames=0 root=/dev/mmcblk0p18 rootfstype=ext4 rootwait rw panic=-1 fsck.mode=force fsck.repair=yes blkdevparts=mmcblk0:1M(fastboot),512K(bootargs),512K(bootargsbak),20M(recovery),2M(deviceinfo),8M(securestore),2M(atf),8M(baseparam),8M(pqparam),2M(dtbo),10M(logo),10M(logobak),20M(fastplay),20M(recoverybak),60M(boot),20M(misc),20M(trustedcore),-(rootfs)";
 	};
 
 	/*

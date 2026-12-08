@@ -70,12 +70,17 @@
 - `boot.img` — **legacy uImage，可直接刷** `/dev/mmcblk0p15`
 - `dtbo.img` — 2 MiB，可直接刷 `/dev/mmcblk0p10`
 - `Image` — 裸内核，仅供核对（**不能直接刷**，bootm 不认）
-- `gk6323v100c-mediabox-q7.dtb` — 板级设备树
+- `gk6323v100c-mediabox-q7.dtb` — 板级设备树（**内含内核命令行**，见下方提示）
 - `modules/` — 内核模块，**含 `gk-vdec.ko` 无状态硬解驱动**
 
 > 本机 U-Boot 的启动命令是 `bootm 0x04000000`，只认 legacy uImage 或 FIT。直接刷
 > 裸 `Image` 会停在 `Wrong Image Format for bootm command`。用 `scripts/mk-images.sh`
 > 可对已有的 `Image` + `.dtb` 重打包，**不需要重编内核**。
+>
+> 设备树的 `/chosen` 里**内置了内核命令行**（含 `blkdevparts` 与 `root=/dev/mmcblk0p18`）。
+> 本机 `bootm 0x04000000` 不带 fdt 参数，U-Boot 的 `bootargs` 以 legacy ATAGS 传递，
+> 而 arm64 内核不读 ATAGS，只认设备树里的 `bootargs`——不写在这里，内核就会因没有
+> `root=` 与 `blkdevparts` 而 `VFS: Unable to mount root fs` panic。
 
 ### 方式二：本地
 
@@ -86,6 +91,17 @@
 首次执行会在该目录 `git clone --depth=1` 官方内核，随后应用 DTB 兜底补丁、覆盖板级
 文件、编译，并自动打成本仓库的两个可刷镜像。需要宿主机装有 `gcc-aarch64-linux-gnu`、
 `bc bison flex`、`libssl-dev libelf-dev`、`device-tree-compiler`、`u-boot-tools`。
+
+### 方式三：只改了设备树（快速重打包）
+
+改的若是 `dts/` 下的设备树，Image 无需重编：
+
+```bash
+DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
+```
+
+只重编一个 dtb（数十秒）并重新打包 `boot.img` / `dtbo.img`，内核 `Image` 沿用上次产物。
+前置条件是该工作目录跑过一次完整构建（`out/Image` 已存在）。
 
 > 若改用官方的 `repo` + `build/kernel.py` 体系，把 `configs/` 与 `dts/` 两个文件
 > 拷进内核树的对应目录，并注意 `kernel.py` 内置的板级校验只认 `cm311-5s` /
@@ -107,14 +123,16 @@
 
 ---
 
-## 5. 刷机前必须核对的两件事（已确认其一）
+## 5. 刷机前必须核对的两件事（均已确认）
 
 详见 [docs/Q7-适配清单.md](docs/Q7-适配清单.md)。
 
-1. **本机用的是原厂 18 分区布局**（内核 p15、dtb p10、rootfs p18，`root=/dev/mmcblk0p18`），
-   与官方的 5 分区（内核 p4 16 MiB、`root=/dev/mmcblk0p5`）完全不同。
-   **不要套用官方 `kernel.py` / `update.sh` 的落位**，用本仓库脚本产出的
-   `boot.img` / `dtbo.img` 刷 p15 / p10。
+1. **本机用的是原厂 18 分区布局**：内核 p15、dtb p10、rootfs p18（`root=/dev/mmcblk0p18`），
+   与官方的 5 分区（内核 p4、`root=/dev/mmcblk0p5`）完全不同。**不要套用官方
+   `kernel.py` / `update.sh` 的落位**。
+   分区表本身由设备树内置的 `blkdevparts` 声明（eMMC 上没有 MBR/GPT），所以
+   `boot.img`（p15）与 `dtbo.img`（p10）**必须成对刷**；只刷内核不刷 dtb，
+   内核会因拿不到 `blkdevparts` / `root=` 而停在 `VFS: Unable to mount root fs`。
 2. **板载无线芯片已确认为 UNISOC UWE5621DS**（主板照片 + 规格书）。该芯片不在
    Linux 主线，走树外 ko + 外置固件，接入说明见 `drivers-external/README.uwe5621ds.md`。
 3. **LED GPIO 待核对**：设备树沿用 CM311-5S 参考值（红灯 `GPIO5_0`、绿灯 `GPIO5_4`），

@@ -30,6 +30,32 @@ if [[ ! -d "$KERNEL/.git" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# DTB_ONLY=1：只重编设备树并重新打包，不重编 Image / modules。
+# 用于「只改了 dts/」的场景（例如给 /chosen 补 bootargs），数十秒即可出包。
+# 前置条件：该工作目录跑过一次完整构建，out/Image 已存在。
+# ---------------------------------------------------------------------------
+if [[ "${DTB_ONLY:-0}" == "1" ]]; then
+    echo "== DTB_ONLY=1：只重编设备树并重新打包（不重编 Image / modules）"
+    OUT="$WORK/out"
+    if [[ ! -f "$OUT/Image" ]]; then
+        echo "错误：找不到 $OUT/Image。DTB_ONLY 需要一次完整构建的产物，请先不带 DTB_ONLY 跑一次。" >&2
+        exit 1
+    fi
+    cp "$ROOT/dts/$BOARD_DTS.dts" "$KERNEL/arch/arm64/boot/dts/goke/"
+    if ! grep -q "$BOARD_DTS.dtb" "$KERNEL/arch/arm64/boot/dts/goke/Makefile"; then
+        echo "dtb-\$(CONFIG_ARCH_GOKE) += $BOARD_DTS.dtb" \
+            >> "$KERNEL/arch/arm64/boot/dts/goke/Makefile"
+    fi
+    make -C "$KERNEL" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" "$BOARD_DEFCONFIG" >/dev/null
+    make -C "$KERNEL" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" "goke/$BOARD_DTS.dtb"
+    cp "$KERNEL/arch/arm64/boot/dts/goke/$BOARD_DTS.dtb" "$OUT/"
+    echo "== 重新打包"
+    "$ROOT/scripts/mk-images.sh" "$OUT" "$OUT"
+    echo "== 产物在 $OUT（Image 沿用上次，未重编）"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
 # DTB 兜底启动补丁：必须在内核编译**之前**打。
 # 本机 bootcmd 是 `bootm 0x04000000`，没有第三个 fdt 参数，内核拿不到有效
 # 设备树；这段补丁让内核改用固定地址 0x03FFC000（p10 加载地址）。
