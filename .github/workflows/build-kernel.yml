@@ -16,7 +16,7 @@ on:
         required: false
         default: "main"
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "configs/**"
       - "dts/**"
@@ -57,6 +57,13 @@ jobs:
           git clone --depth=1 --branch "$KERNEL_REF" "$KERNEL_REPO" kernel
           echo "KERNEL_HEAD=$(git -C kernel rev-parse HEAD)" >> "$GITHUB_ENV"
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile | tr '\n' ' '
+
+      - name: 拉取树外无线驱动（UWE5621DS，可选）
+        continue-on-error: true
+        run: |
+          chmod +x scripts/fetch-uwe5622.sh
+          ./scripts/fetch-uwe5622.sh \
+            || echo "拉取失败，跳过树外无线驱动（不影响内核本体构建）"
 
       - name: 覆盖板级配置与设备树
         run: |

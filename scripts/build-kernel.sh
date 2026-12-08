@@ -67,7 +67,7 @@ if [[ -f "$EXT_DRV/Makefile" ]]; then
     find "$EXT_DRV" -name '*.ko' -print -exec cp {} "$OUT/modules-external/" \;
 else
     echo "== 未发现 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
-    echo "   接入方式见 drivers-external/README.uwe5621ds.md"
+    echo "   先执行 ./scripts/fetch-uwe5622.sh 拉取并打补丁（见 drivers-external/README.uwe5621ds.md）"
 fi
 
 echo "== 产物在 $OUT"
