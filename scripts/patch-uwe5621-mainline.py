@@ -371,7 +371,7 @@ def main():
     def patch_sched_setscheduler(text):
         def _repl(m):
             if m.group("policy") != "SCHED_FIFO":
-                return m.group(0)
+                return m.group(0)          # 非 FIFO 原样保留
             return "sched_set_fifo(%s)" % m.group("task").strip()
         return SCHED_CALL.sub(_repl, text)
 
