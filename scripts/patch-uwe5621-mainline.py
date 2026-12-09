@@ -361,6 +361,20 @@ def main():
             s.replace(old, guard + old + '#endif\n', 1))
         print(f'  + 已写入：{label}  ({rel})')
 
+    # P12: sched_setscheduler()/_nocheck() -> sched_set_fifo()   (mainline >= 5.9)
+    SCHED_CALL = re.compile(
+        r"sched_setscheduler(?:_nocheck)?\s*$\s*(?P[^,()]+?)\s*,\s*"
+        r"(?PSCHED_[A-Z_]+)\s*,\s*&?\s*[A-Za-z_][A-Za-z0-9_]*\s*$",
+        re.S,
+    )
+
+    def patch_sched_setscheduler(text):
+        def _repl(m):
+            if m.group("policy") != "SCHED_FIFO":
+                return m.group(0)
+            return "sched_set_fifo(%s)" % m.group("task").strip()
+        return SCHED_CALL.sub(_repl, text)
+
     patch_guard_6x(
         'BSP/sdio/sdiohal_main.c',
         '#if KERNEL_VERSION(4, 18, 20) >= LINUX_VERSION_CODE\n'
