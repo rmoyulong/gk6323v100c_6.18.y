@@ -20,7 +20,17 @@ CONFIG_BLOCK=y
 CONFIG_ARCH_GOKE=y
 CONFIG_NR_CPUS=4
 # CONFIG_EFI is not set
-# CONFIG_SUSPEND is not set
+# 电源管理：CONFIG_PM_SLEEP 必须是 y，否则树外 WIFI 驱动 sprdwl_ng.ko 起不来。
+# 证据链：sprdwl_cmd_init()（WIFI/cmdevt.c）用 wakeup_source_register() 建命令唤醒锁；
+#   未定义 CONFIG_PM_SLEEP 时，该函数在 include/linux/pm_wakeup.h 里退化成
+#   「static inline ... { return NULL; }」空桩 -> 驱动 return -EINVAL、跳过
+#   init_completion(&cmd->completed) -> 随后 sprdwl_sync_version() 对全零 completion
+#   调 wait_for_completion_timeout()，在 __wait_for_common 里对 task_list 做 list_add
+#   写 NULL 地址 -> Oops（Data abort, WnR=1, addr=0, PC=__wait_for_common）。
+# CONFIG_PM_SLEEP 是无 prompt 的 bool，只能被 select，依赖 SUSPEND || HIBERNATE_CALLBACKS，
+#   故此处开 CONFIG_SUSPEND=y 由它 select PM_SLEEP。不主动写 /sys/power/state 就不会 suspend，
+#   开机与正常使用无副作用。
+CONFIG_SUSPEND=y
 # CONFIG_CPU_IDLE is not set
 CONFIG_PM=y
 CONFIG_CPU_FREQ=y

@@ -281,7 +281,18 @@ CONFIG_MMC=y / CONFIG_MMC_DW=y / CONFIG_MMC_DW_HI3798MV200=y
 CONFIG_BT=m / CONFIG_BT_HCIUART=m
 CONFIG_RFKILL=y
 CONFIG_RTC_CLASS=y（树外 sprdbt_tty.ko 引用 rtc_time64_to_tm，见 §9）
+CONFIG_SUSPEND=y（=> select CONFIG_PM_SLEEP；树外 WIFI 的 wakeup_source_register 依赖本项，见 §11）
 ```
+
+> **`CONFIG_PM_SLEEP` 是本驱动的第三个隐藏前置。** 它不是随手可省的配置项：
+> 未定义它时，`include/linux/pm_wakeup.h` 会把 `wakeup_source_register()` 塌缩成
+> `static inline ... { return NULL; }` 空桩。`sprdwl_cmd_init()`（`WIFI/cmdevt.c`）拿到
+> NULL 后 `return -EINVAL`，**跳过了后面的 `init_completion(&cmd->completed)`**；紧接着
+> `sprdwl_sync_version()` 对这份「全零 completion」调 `wait_for_completion_timeout()`，
+> 内核 `__wait_for_common` 对 `task_list` 做 `list_add`，向 NULL 地址写指针，直接 Oops
+> （Data abort，`WnR=1`，addr=0）。`CONFIG_PM_SLEEP` 是无 prompt 的 bool，只能被
+> `SUSPEND || HIBERNATE_CALLBACKS` select，故这里开 `CONFIG_SUSPEND=y` 即可。不主动写
+> `/sys/power/state` 就不会 suspend，对开机与日常使用无副作用。
 
 ## 9. 编译与产物
 

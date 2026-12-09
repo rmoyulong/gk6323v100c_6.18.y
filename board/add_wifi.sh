@@ -84,6 +84,15 @@ insmod_ko() {  # $1=ko路径  $2=模块名
     if [ $? -ne 0 ]; then
         c_red "insmod $ko 失败，下面是最近的内核日志（含 Oops 头部，请整段复制）："
         dmesg | tail -n 150
+        # 定向诊断：WIFI 崩在 __wait_for_common 且更早报 wakeup source 注册失败，
+        # 基本就是内核缺 CONFIG_PM_SLEEP（wakeup_source_register 成了返回 NULL 的空桩）。
+        if dmesg | grep -qE "wakeup source register error|cant't get vif, ctx_id"; then
+            c_red "诊断：内核缺 CONFIG_PM_SLEEP（CONFIG_SUSPEND 未开）。"
+            c_red "  wakeup_source_register() 退化为返回 NULL 的空桩 -> sprdwl_cmd_init() 提前 return、"
+            c_red "  跳过 init_completion() -> sprdwl_sync_version() 对全零 completion 调"
+            c_red "  wait_for_completion_timeout()，在 __wait_for_common 写 NULL 触发 Oops。"
+            c_red "  修复：defconfig 开 CONFIG_SUSPEND=y（会 select CONFIG_PM_SLEEP），重编内核后重刷。"
+        fi
         exit 1
     fi
     c_grn "insmod $(basename "$ko") 完成"
@@ -103,8 +112,29 @@ check_double_probe() {
     return 0
 }
 
+# 前置自检：树外 WIFI 依赖内核 wakeup_source 支持（CONFIG_PM_SLEEP）。
+# 未定义时 wakeup_source_register() 是返回 NULL 的空桩，sprdwl_cmd_init() 会提前
+# return，随后 sprdwl_sync_version() 崩在 __wait_for_common（写 NULL）。
+# 板端开了 CONFIG_IKCONFIG_PROC，可直接读 /proc/config.gz 当场核对，避免白崩一次。
+check_pm_sleep() {
+    if [ -r /proc/config.gz ]; then
+        if zcat /proc/config.gz 2>/dev/null | grep -q "^CONFIG_PM_SLEEP=y"; then
+            c_grn "自检：内核已含 CONFIG_PM_SLEEP（wakeup_source 可用）"
+        else
+            c_red "自检不通过：内核缺 CONFIG_PM_SLEEP！"
+            c_red "  开 CONFIG_SUSPEND=y（会自动 select CONFIG_PM_SLEEP）后重编内核，否则"
+            c_red "  sprdwl_ng.ko 一装载就在 __wait_for_common 写 NULL 崩溃。"
+            return 1
+        fi
+    else
+        c_ylw "无 /proc/config.gz（未开 CONFIG_IKCONFIG_PROC），跳过内核配置自检"
+    fi
+    return 0
+}
+
 need_root
 check_files
+check_pm_sleep || true
 
 # 1) 无线框架（cfg80211 必须在 mac80211 之前，二者分别 modprobe）
 load_dep cfg80211
