@@ -89,6 +89,20 @@ insmod_ko() {  # $1=ko路径  $2=模块名
     c_grn "insmod $(basename "$ko") 完成"
 }
 
+# 自检：本目录的 DTB 里不应再有 uwe_bsp 节点。若出现下列任一痕迹，即为重复 probe。
+check_double_probe() {
+    if dmesg | grep -qE "module_ops_register|Invalid fixed minor .*wcn_op|duplicate filename '/class/slog_wcn'"; then
+        c_red "检测到重复注册痕迹：probe 被执行了两遍！"
+        dmesg | grep -nE "module_ops_register|bus_chn_init|duplicate filename '/class/slog_wcn'|Invalid fixed minor" | tail -n 20
+        c_red "原因：设备树里仍有 / { uwe_bsp { compatible = \"unisoc,uwe_bsp\"; }; }; 节点。"
+        c_red "驱动的 marlin_init() 已自行注册同名平台设备，节点会让它多出一份。"
+        c_red "请删掉该节点后重新编译内核（DTB 打包在 kernel.img 内），再刷机。"
+        return 1
+    fi
+    c_grn "自检通过：未发现重复 probe（无 module_ops_register / slog_wcn 重名 / Invalid fixed minor）"
+    return 0
+}
+
 need_root
 check_files
 
@@ -103,6 +117,9 @@ sleep 3
 
 # 关键取证点：这一步若没有 chipid，后面 WIFI 起来就会崩
 dump_bsp_state
+
+# 自检：设备树里若多加了 uwe_bsp 节点，probe 会跑两遍，出现下面这些重复注册错误
+check_double_probe || true
 
 # 3) Wi-Fi
 insmod_ko "$WIFI" sprdwl_ng

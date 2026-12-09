@@ -270,15 +270,20 @@
 
 /*
  * UNISOC UWE5621DS 板载无线（Wi-Fi + 蓝牙）。
- * CoreELEC/uwe5631-aml 驱动在 Goke 分支下关闭了 CONFIG_WCN_PARSE_DTS，
- * 不从设备树读 GPIO/时钟/regulator；模组上电由上面的 wlan_pwrseq
- * （mmc-pwrseq-simple，GPIO4_3）负责，SDIO 总线经 &sdio 枚举。
- * 本节点只为给无线 platform driver 提供 of_match 挂载点
- * （compatible = "unisoc,uwe_bsp"）：没有它 marlin_probe() 不会被调用，
- * 驱动不加载，表现为只有 SDIO 卡而无 wlan0。
+ *
+ * Goke 分支关闭了 CONFIG_WCN_PARSE_DTS，因此既不从设备树读
+ * GPIO/时钟/regulator，也不需要设备树里的匹配节点：驱动在 marlin_init()
+ * 里会自行 platform_device_register() 一个 name = "uwe_bsp" 的平台设备，
+ * platform 总线按其与 marlin_driver.driver.name 同名完成绑定，再调用
+ * marlin_probe()。
+ *
+ * 这里**不要**再补一个 uwe_bsp 节点。节点会额外生成一个同名平台设备，
+ * 让 probe 被执行两次，产生
+ *   module_ops_register / bus_chn_init 的 WARNING、
+ *   sysfs: cannot create duplicate filename '/class/slog_wcn'、
+ *   Invalid fixed minor 256 for miscdevice 'wcn_op'
+ * 等重复注册错误，并把驱动全局状态改坏。
+ *
+ * 模组上电由上面的 wlan_pwrseq（mmc-pwrseq-simple，GPIO4_3）负责，
+ * SDIO 总线经 &sdio 枚举。
  */
-/ {
-	uwe_bsp: uwe_bsp {
-		compatible = "unisoc,uwe_bsp";
-	};
-};

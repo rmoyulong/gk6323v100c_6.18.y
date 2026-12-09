@@ -326,11 +326,12 @@ CONFIG_RTC_CLASS=y（树外 sprdbt_tty.ko 引用 rtc_time64_to_tm，见 §9）
    > kbuild 不介入，`$(src)` 为空，报 `cd: can't cd to ...` 与 `No rule to make target 'modules'`。
    > 顶层自带 Makefile 则是 Amlogic 专用（写死 `CFG_AML_WIFI_DEVICE_UWE5621=y`），本板不调它。
 
-3. 设备树挂载点：无线 platform driver 靠 `compatible = "unisoc,uwe_bsp"` 绑定
-   （`marlin_match_table`）。本板在 `dts/gk6323v100c-mediabox-q7.dts` 末尾加了一个空的
-   `/ { uwe_bsp: uwe_bsp { compatible = "unisoc,uwe_bsp"; }; }` 节点。Goke 分支关闭了
-   `CONFIG_WCN_PARSE_DTS`，节点内**不需要** GPIO/时钟/regulator 属性；上电由
-   `wlan_pwrseq`（mmc-pwrseq，GPIO4_3）负责。缺这个节点则 `marlin_probe()` 不被调用。
+3. 设备树：Goke 分支关闭了 `CONFIG_WCN_PARSE_DTS`，`marlin_match_table` 不编译进来，
+   驱动也不从设备树读 GPIO/时钟/regulator。此时 `marlin_init()` 会自行
+   `platform_device_register()` 一个 `name = "uwe_bsp"` 的平台设备，platform 总线靠
+   **名字相同**（`pdev->name` == `drv->name`）完成绑定并调用 `marlin_probe()`。
+   所以 `dts/gk6323v100c-mediabox-q7.dts` 里**不需要、也不能有** `uwe_bsp` 节点：
+   多出的同名设备会让 `probe` 跑两遍。上电由 `wlan_pwrseq`（mmc-pwrseq，GPIO4_3）负责。
 
 ## 10. 板端加载与验证
 
@@ -360,7 +361,8 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
 - **枚举不到卡（无 new SDIO card）**：查 GPIO4_3 复位时序、SDIO 上拉与电源；先维持 25 MHz。
 - **卡枚举 OK 但无中断 / wlan0 不出现**：in-band 与 OOB 选错。本板默认 in-band
   （`cap-sdio-int` / `cap-sdio-irq`），不要在 dts 里凭空加 OOB `interrupts`。
-- **只有 SDIO 卡、无 wlan0**：缺 §9.3 的 `unisoc,uwe_bsp` 挂载点，或驱动没编/没装进去。
+- **只有 SDIO 卡、无 wlan0**：驱动没编/没装进去，或设备树里多加了 `uwe_bsp` 节点
+  （见 §9.3，重复 probe 会把驱动状态改坏）。
 - **编译期 filldir / ch_switch_notify 报错**：§5.1 / §5.2 未打（5.15 专属宏未去）。
 - **链接期 `gokechip_chip_power` / `mmc_sdio_set_detect` undefined**：§5.4 未打。
 - **链接期 `sched_setscheduler` undefined**：§5.12 未打（5.9 起该符号不再对模块导出，
@@ -377,5 +379,5 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
 - **不能抄**：Amlogic 平台 `meson-gx` 的「多 slot / 时分复用 / fastpath」与 e900 的引脚、
   overlay 写法。那是为「Wi-Fi 与 SD 卡共用同一条总线」造的；**本板 SDIO 是独立控制器
   （mmc1 `0xf9c40000`），不共用，也就不需要这套时分折腾**。
-- **只有本板要做**：设备树里描述这条 SDIO 总线、接上 GPIO4_3 复位、加 `unisoc,uwe_bsp`
-  挂载点，并把编译宏指到 Goke + GK6323AB 分支。
+- **只有本板要做**：设备树里描述这条 SDIO 总线、接上 GPIO4_3 复位，并把编译宏指到
+  Goke + GK6323AB 分支。**不要**加 `unisoc,uwe_bsp` 节点（见 §9.3）。
