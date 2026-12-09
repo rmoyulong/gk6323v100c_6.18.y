@@ -88,12 +88,13 @@
 > 备用位置：把两个固件放进 `firmware-external/uwe5621/`，构建后随 rootfs 分发到
 > `/lib/firmware/uwe5621ds/`。
 
-## 5. mainline 6.18 适配补丁（5 组）
+## 5. mainline 6.18 适配补丁（11 组）
 
 CoreELEC 源同时面向 Amlogic 5.15 定制内核与 Android common16-6.12，其 Makefile
 默认打开若干「给 5.15 vendor backport」的开关；本项目跑 mainline 6.18.y，必须抹平。
 另外 Goke + GK6323AB 分支引用了两个原厂私有符号，主线无实现；且源的固件路径写死
-`/lib/firmware/unisoc/`，与本项目 rootfs 约定不符。以上五组均由
+`/lib/firmware/unisoc/`，与本项目 rootfs 约定不符。以上五组（5.1~5.5）之外，
+6.18 相对 5.15 又有六个 API 变化（5.6~5.11），CoreELEC 源未覆盖。十一组均由
 `scripts/patch-uwe5621-mainline.py` 就地修改（幂等）。
 
 ### 5.1 去掉 `-DWCN_FILLDIR_RETURNS_INT`（`BSP/Makefile`）
@@ -140,6 +141,71 @@ Goke + GK6323AB 分支引用了两个原厂内核才有的符号，mainline 无�
   `unisoc,uwe_bsp` 等。`rf_marlin3.c` 的 `WIFI_BOARD_CFG_PATH`、`dbg_ini_util.c`
   的 `wifi_dbg.ini` 默认目录一并改，与编译宏
   `UNISOC_WIFI_CUS_CONFIG=/lib/firmware/uwe5621ds` 保持一致。
+
+### 5.6 `MODULE_IMPORT_NS()` 参数改为字符串字面量（`BSP/platform/wcn_boot.c`、`WIFI/wl_core.c`）
+
+- **现象**：`wcn_boot.c` 报
+  `error: expected ',' or ';' before 'VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver'`，
+  BSP 模块编译中断。
+- **根因**：Linux 6.13（`torvalds/linux@cdd30eb`）把该宏由
+  `MODULE_INFO(import_ns, __stringify(ns))` 改成 `MODULE_INFO(import_ns, ns)`，
+  参数从「裸标识符」变为「字符串字面量」；旧写法在 6.18 会展开成非法表达式。
+- **修法**：改为 `MODULE_IMPORT_NS("VFS_internal_...")`。这个名字空间 import
+  本身仍需要（内核把 `filp_open`/`kernel_read`/`kernel_write` 挂在该名字空间下，
+  不 import 会被 modpost 拒绝），只是写法变了。
+
+### 5.7 `del_timer()`/`del_timer_sync()` → `timer_delete()`/`timer_delete_sync()`（`WIFI/*.c`）
+
+- **现象**：`implicit declaration of function 'del_timer_sync'`，WIFI 模块编译失败。
+- **根因**：mainline 6.15 移除了这两个旧名（6.2 起现行名是 `timer_delete*`）。
+- **修法**：WIFI 侧 17 处（`cfg80211.c`/`qos.c`/`reorder.c`/`tcp_ack.c`）统一改名；
+  这些调用都不在条件分支内，6.18 无旧名，必须替换。
+
+### 5.8 `from_timer()` → `timer_container_of()`（`WIFI/*.c`）
+
+- **现象**：`implicit declaration of function 'from_timer'`。
+- **根因**：mainline 6.16 把 `from_timer()` 改名为 `timer_container_of()`，参数不变。
+- **修法**：4 处（`cfg80211.c`/`qos.c`/`reorder.c`/`tcp_ack.c`）改名。
+- **注**：`setup_timer()`/`init_timer()` 不用动——它们只出现在源码里
+  `#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,14,0)` 的 `#else`（<4.14）分支，
+  6.18 不会编译到那段。
+
+### 5.9 `cfg80211_ops::set_wiphy_params` 增 `int radio_idx` 形参（`WIFI/cfg80211.c`）
+
+- **现象**：`sprdwl_cfg80211_ops` 初始化报
+  `incompatible pointer types initializing ... 'set_wiphy_params'`。
+- **根因**：mainline 6.17 起该回调签名变为
+  `(struct wiphy *wiphy, int radio_idx, u32 changed)`，驱动仍是 2 参版。
+- **修法**：给 `sprdwl_cfg80211_set_wiphy_params()` 补 `int radio_idx`（本驱动不用它）。
+- **注**：`tdls_mgmt` 的 `link_id`、`change_beacon` 的 `cfg80211_ap_update`、
+  `stop_ap`/`add_key`/`set_default_key` 的 `link_id` 等，CoreELEC 源已用
+  `LINUX_VERSION_CODE` / `WCN_HAVE_CFG80211_MLO_LINK_ID` 条件编译覆盖，无需再改。
+
+### 5.10 `wakeup_source` 四个旧函数被删除（`BSP/platform/wcn_txrx.c`、`BSP/sdio/sdiohal_common.c`、`BSP/sleep/sdio_int.c`）
+
+- **现象**：`implicit declaration of function 'wakeup_source_create'`（编译器还提示
+  "did you mean 'wakeup_source_register'?"），BSP 在 `platform/wcn_txrx.o` 处中断。
+- **根因**：mainline 6.11 删除了 `wakeup_source_create()`/`wakeup_source_destroy()`/
+  `wakeup_source_add()`/`wakeup_source_remove()`，只留
+  `wakeup_source_register(struct device *dev, const char *name)` 与
+  `wakeup_source_unregister()`（两者均 `EXPORT_SYMBOL_GPL`，模块可用）。
+- **修法**：`create` 改成 `wakeup_source_register(NULL, …)`；紧随其后的 `add` 行删掉
+  （`register()` 内部就是 `create()+add()`）；`remove`+`destroy` 两行合并成一次
+  `wakeup_source_unregister(…)`。合计 5 处 register、5 处 unregister。
+- **注**：`dev` 传 `NULL` 会跳过 sysfs 挂载
+  （`drivers/base/power/wakeup.c`：`if (!dev || device_is_registered(dev))`），
+  这几个唤醒锁本来就与具体设备无关，语义等价。
+
+### 5.11 `mmc_power_up()`/`mmc_power_off()` 已不是公共/导出 API（`BSP/sdio/sdiohal_main.c`）
+
+- **现象**：编译期能过（驱动自己补了 `extern` 声明），链接阶段报
+  `ERROR: modpost: "mmc_power_up" [uwe5621_bsp_sdio.ko] undefined!`。
+- **根因**：6.18.67 的 `include/linux/mmc/*.h` 里已无这两个声明；
+  `drivers/mmc/core/core.c` 里虽有实现，但**没有** `EXPORT_SYMBOL`，树外模块无法引用。
+- **修法**：只出现在 `sdiohal_resume()` 的那段主机电源循环，外面再套一层
+  `#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)`——mainline（≥6.0）跳过，
+  厂商内核（如 Amlogic 5.15）原样保留。该段只在系统 resume 时执行，
+  GK6323V100C 的 bring-up 不经过；原有的 `mdelay(5)` 保留。
 
 ## 6. 模块加载时序
 
@@ -278,7 +344,7 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
 
 ## 12. 能抄与不能抄
 
-- **能抄**：驱动本体、§5 五组补丁、§4 固件布局与命名、§6 加载时序——都与 SoC 无关。
+- **能抄**：驱动本体、§5 十一组补丁、§4 固件布局与命名、§6 加载时序——都与 SoC 无关。
 - **不能抄**：Amlogic 平台 `meson-gx` 的「多 slot / 时分复用 / fastpath」与 e900 的引脚、
   overlay 写法。那是为「Wi-Fi 与 SD 卡共用同一条总线」造的；**本板 SDIO 是独立控制器
   （mmc1 `0xf9c40000`），不共用，也就不需要这套时分折腾**。

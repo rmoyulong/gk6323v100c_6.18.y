@@ -32,12 +32,18 @@ request_firmware 找不到固件、报 marlin download timeout。
 
   5. 固件路径 unisoc -> uwe5621ds（wcn_boot.c / rf_marlin3.c / dbg_ini_util.c）
 
-以下四组是 mainline 6.13~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
+以下六组是 mainline 6.11~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
 
   6. MODULE_IMPORT_NS 参数须为字符串字面量（6.13 起；wcn_boot.c / wl_core.c）
   7. del_timer()/del_timer_sync() -> timer_delete()/timer_delete_sync()（6.15 移除旧名）
   8. from_timer() -> timer_container_of()（6.16 改名）
   9. cfg80211_ops::set_wiphy_params 增 int radio_idx 形参（6.17）
+ 10. wakeup_source 四个旧函数（create/add/remove/destroy）被删除，6.11 起只留
+     wakeup_source_register(dev, name) / wakeup_source_unregister(ws)
+     （BSP/platform/wcn_txrx.c、BSP/sdio/sdiohal_common.c、BSP/sleep/sdio_int.c）
+ 11. mmc_power_up()/mmc_power_off() 不再是公共/导出 API（6.x），
+     sdiohal_resume() 里的主机电源循环在 mainline 上无法调用
+     （BSP/sdio/sdiohal_main.c；该段只在系统 resume 时触发）
 
 用法
 ----
@@ -254,6 +260,125 @@ def main():
         'static int sprdwl_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx,\n'
         '\t\t\t\t\t     u32 changed)',
         'set_wiphy_params 增 int radio_idx 形参（6.17）')
+
+    # P10: wakeup_source API（mainline 6.11 起只保留 register/unregister）
+    #   6.11 删除了 wakeup_source_create()/wakeup_source_destroy()/
+    #   wakeup_source_add()/wakeup_source_remove()，只留
+    #     struct wakeup_source *wakeup_source_register(struct device *dev,
+    #                                                  const char *name);
+    #     void wakeup_source_unregister(struct wakeup_source *ws);
+    #   （见 include/linux/pm_wakeup.h；两者均 EXPORT_SYMBOL_GPL，模块可用）。
+    #   register() 内部就是 create()+add()，且 dev 传 NULL 时跳过 sysfs 挂载
+    #   （drivers/base/power/wakeup.c: `if (!dev || device_is_registered(dev))`），
+    #   对这几个与设备无关的 mdbg/tx/rx/scan 唤醒锁正是原语义。
+    #   旧四函数在 6.18 既无声明也无实现，继续调用直接断编译：
+    #     error: implicit declaration of function 'wakeup_source_create'
+    #     [-Werror=implicit-function-declaration]
+    def patch_wakeup_api(rel):
+        nonlocal ok
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            print(f'  ! 缺文件 {rel}（wakeup_source API）')
+            ok = False
+            return
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        olds = ('wakeup_source_create(', 'wakeup_source_add(',
+                'wakeup_source_remove(', 'wakeup_source_destroy(')
+        if not any(o in s for o in olds):
+            print(f'  = 已是目标态（幂等跳过）：wakeup_source API  ({rel})')
+            return
+        out = []
+        changed = 0
+        for line in s.split('\n'):
+            stripped = line.lstrip()
+            indent = line[:len(line) - len(stripped)]
+            if 'wakeup_source_create(' in line:
+                out.append(line.replace('wakeup_source_create(',
+                                        'wakeup_source_register(NULL, '))
+                changed += 1
+            elif stripped.startswith('wakeup_source_add('):
+                out.append(indent + '/* [mainline-6.18] wakeup_source_add 已并入 '
+                                    'wakeup_source_register（6.11） */')
+                changed += 1
+            elif stripped.startswith('wakeup_source_remove('):
+                out.append(indent + '/* [mainline-6.18] wakeup_source_remove 已并入 '
+                                    'wakeup_source_unregister（6.11） */')
+                changed += 1
+            elif 'wakeup_source_destroy(' in line:
+                out.append(line.replace('wakeup_source_destroy(',
+                                        'wakeup_source_unregister('))
+                changed += 1
+            else:
+                out.append(line)
+        if check:
+            print(f'  > 将改 {changed} 处：wakeup_source API  ({rel})')
+            return
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write(
+            '\n'.join(out))
+        print(f'  + 已写入 {changed} 处：wakeup_source API  ({rel})')
+
+    for _rel in ('BSP/platform/wcn_txrx.c',
+                 'BSP/sdio/sdiohal_common.c',
+                 'BSP/sleep/sdio_int.c'):
+        patch_wakeup_api(_rel)
+
+    # P11: sdiohal_resume() 里的 mmc_power_off()/mmc_power_up()
+    #   6.18.67 实测：include/linux/mmc/*.h 里已无 mmc_power_up/off 的声明，
+    #   drivers/mmc/core/core.c 里二者虽仍有实现，但都**没有** EXPORT_SYMBOL
+    #   （该文件导出的只有 mmc_detect_change / mmc_detect_card_removed 等）。
+    #   驱动自己补的 extern 声明只能骗过编译，链接 modpost 阶段会被拒：
+    #     ERROR: modpost: "mmc_power_up" [uwe5621_bsp_sdio.ko] undefined!
+    #   这段只出现在 sdiohal_resume()（系统 resume 时执行；GK6323V100C 的
+    #   bring-up 不经过）。做法：给厂商专属的 #if 块再套一层
+    #   `#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)`，mainline(>=6.0)
+    #   跳过电源循环，厂商内核（<6.0）原样保留。
+    def patch_guard_6x(rel, old, tag, label):
+        nonlocal ok
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            print(f'  ! 缺文件 {rel}（{label}）')
+            ok = False
+            return
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        marker = 'mmc-power-cycle-%s' % tag
+        if marker in s:
+            print(f'  = 已是目标态（幂等跳过）：{label}')
+            return
+        if s.count(old) != 1:
+            print(f'  ? 未匹配到唯一原文：{label}  ({rel}，命中 {s.count(old)} 次)')
+            ok = False
+            return
+        if check:
+            print(f'  > 将改：{label}  ({rel})')
+            return
+        guard = (
+            '/* [mainline-6.18] %s: mmc_power_up()/mmc_power_off() 已不是\n'
+            '\t * 公共/导出 API（6.18.67 无头文件声明、无 EXPORT_SYMBOL），树外模块\n'
+            '\t * 调用会在 modpost 报 undefined symbol。本段只在系统 resume 时触发，\n'
+            '\t * 本板 bring-up 不经过；仅厂商内核（<6.0）保留主机电源循环。 */\n'
+            '#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)\n' % marker)
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write(
+            s.replace(old, guard + old + '#endif\n', 1))
+        print(f'  + 已写入：{label}  ({rel})')
+
+    patch_guard_6x(
+        'BSP/sdio/sdiohal_main.c',
+        '#if KERNEL_VERSION(4, 18, 20) >= LINUX_VERSION_CODE\n'
+        '\tmmc_power_save_host(p_data->sdio_dev_host);\n'
+        '#else\n'
+        '\tmmc_power_off(p_data->sdio_dev_host);\n'
+        '#endif\n',
+        'off',
+        'sdiohal_main.c resume 电源关上（mainline 跳过主机电源循环）')
+    patch_guard_6x(
+        'BSP/sdio/sdiohal_main.c',
+        '#if KERNEL_VERSION(4, 18, 20) >= LINUX_VERSION_CODE\n'
+        '\tmmc_power_restore_host(p_data->sdio_dev_host);\n'
+        '#else\n'
+        '\tmmc_power_up(p_data->sdio_dev_host, p_data->sdio_dev_host->card->ocr);\n'
+        '#endif\n',
+        'on',
+        'sdiohal_main.c resume 电源打开（mainline 跳过主机电源循环）')
 
     print('OK' if ok else 'PARTIAL/FAIL')
     return 0 if ok else 1
