@@ -237,8 +237,12 @@ Goke + GK6323AB 分支引用了两个原厂内核才有的符号，mainline 无�
 insmod /lib/modules/$(uname -r)/extra/uwe5621/uwe5621_bsp_sdio.ko
 sleep 3
 
-# 2) Wi-Fi（依赖桥就绪 + mac80211/cfg80211 已载）
-modprobe mac80211 cfg80211
+# 2) Wi-Fi（依赖桥就绪 + cfg80211/mac80211 已载）
+#    cfg80211 与 mac80211 是两个独立模块，必须分开 modprobe；
+#    写成 `modprobe mac80211 cfg80211` 会把 cfg80211 当成 mac80211 的参数，
+#    内核报 "mac80211: unknown parameter 'cfg80211' ignored"，且不保证 cfg80211 已载。
+modprobe cfg80211
+modprobe mac80211
 insmod /lib/modules/$(uname -r)/extra/uwe5621/sprdwl_ng.ko
 
 # 3) 蓝牙（配合内核 hci_uart）
@@ -338,8 +342,10 @@ dmesg | grep -i mmc1
 # 2) 按 §6 的时序装载三个 ko，再看固件与 wlan0
 dmesg | grep -iE "uwe|sprd|wcn|firmware"   # 期望 chipid: 0x56630001、sdiohal:probe ok、注册 wlan0
 
-# 3) 蓝牙
-hciconfig
+# 3) 蓝牙（Debian 13 / bluez 5.7x 已无 hciconfig，用 hciconfig 的替代命令）
+ip link show | grep -i hci || echo "尚无 hci0，先确认 sprdbt_tty/hci_uart 已载"
+# 启用/查看蓝牙控制器：  bluetoothctl list   或   btmgmt power on
+# 仅在确实安装了 bluez 的旧工具时才有：hciconfig hci0 up
 
 # 4) 联网
 ip link set wlan0 up

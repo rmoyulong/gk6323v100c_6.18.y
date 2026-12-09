@@ -1,0 +1,125 @@
+#!/bin/bash
+#
+# MediaBox Q7 (GK6323V100C) — UWE5621DS Wi-Fi/BT 手动装载脚本
+#
+# 用法（root）：  bash add_wifi.sh
+#
+# 修正旧脚本的三处问题：
+#   1) insmod 用裸文件名，当前目录不是模块目录 -> No such file or directory
+#      这里一律用 /lib/modules/$(uname -r)/extra/uwe5621/ 下的绝对路径。
+#   2) `modprobe mac80211 cfg80211` 把 cfg80211 当成 mac80211 的参数，
+#      内核报 "unknown parameter 'cfg80211'"。两者是独立模块，必须分开装载，
+#      且 cfg80211 要先于 mac80211。
+#   3) Debian13/bluez 5.7x 已无 hciconfig，蓝牙改用 bluetoothctl/btmgmt 判断。
+#
+# 顺序不可颠倒：BSP(SDIO桥) -> 等3秒 -> WIFI -> BT，缺 sleep 会拿不到 chipid。
+
+set -u
+
+KVER="$(uname -r)"
+MODDIR="/lib/modules/${KVER}/extra/uwe5621"
+FWOPT="/lib/firmware/uwe5621ds"
+
+BSP="${MODDIR}/uwe5621_bsp_sdio.ko"
+WIFI="${MODDIR}/sprdwl_ng.ko"
+BT="${MODDIR}/sprdbt_tty.ko"
+
+c_red()   { printf '\033[31m%s\033[0m\n' "$*"; }
+c_grn()   { printf '\033[32m%s\033[0m\n' "$*"; }
+c_ylw()   { printf '\033[33m%s\033[0m\n' "$*"; }
+
+# 已加载则跳过（可重复运行）
+is_loaded() { lsmod | awk '{print $1}' | grep -qx "$1"; }
+
+need_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        c_red "需要 root：请用 sudo bash add_wifi.sh 或切到 root 再运行"
+        exit 1
+    fi
+}
+
+check_files() {
+    local miss=0
+    for f in "$BSP" "$WIFI" "$BT"; do
+        if [ -f "$f" ]; then
+            c_grn "找到  $f"
+        else
+            c_red "缺失  $f"
+            miss=1
+        fi
+    done
+    if [ "$miss" -ne 0 ]; then
+        c_ylw "modules.tar.gz 没有正确解到 rootfs。应在："
+        c_ylw "  tar -xzf modules.tar.gz -C /   （解包后路径为 /lib/modules/${KVER}/extra/uwe5621/）"
+        exit 1
+    fi
+    if [ ! -f "${FWOPT}/wcnmodem.bin" ]; then
+        c_ylw "警告：未发现 ${FWOPT}/wcnmodem.bin，芯片会下载固件超时（download timeout）"
+    fi
+}
+
+load_dep() {  # $1=模块名
+    if is_loaded "$1"; then
+        c_ylw "已加载 $1，跳过"
+    else
+        modprobe "$1" && c_grn "modprobe $1 完成" || { c_red "modprobe $1 失败"; exit 1; }
+    fi
+}
+
+insmod_ko() {  # $1=ko路径  $2=模块名
+    local ko="$1" name="$2"
+    if is_loaded "$name"; then
+        c_ylw "已加载 $name，跳过"
+        return 0
+    fi
+    insmod "$ko"
+    if [ $? -ne 0 ]; then
+        c_red "insmod $ko 失败，下面是最近的内核日志："
+        dmesg | tail -n 30
+        exit 1
+    fi
+    c_grn "insmod $(basename "$ko") 完成"
+}
+
+need_root
+check_files
+
+# 1) 无线框架（cfg80211 必须在 mac80211 之前，二者分别 modprobe）
+load_dep cfg80211
+load_dep mac80211
+
+# 2) SDIO 桥（必须最先，且给芯片留上电/握手时间）
+insmod_ko "$BSP" uwe5621_bsp_sdio
+c_ylw "等 3 秒，让 SDIO 桥就绪并读取 chipid ..."
+sleep 3
+
+# 3) Wi-Fi
+insmod_ko "$WIFI" sprdwl_ng
+
+# 4) 蓝牙（sprdbt_tty 走 SDIO 通道，再挂内核 hci_uart 线路规程）
+insmod_ko "$BT" sprdbt_tty
+load_dep hci_uart
+
+echo
+c_grn "==== 装载结束，开始检查 ===="
+
+echo "--- SDIO 设备（期望有 mmc1 上的 func）---"
+ls /sys/bus/sdio/devices 2>/dev/null || echo "(无 /sys/bus/sdio/devices)"
+
+echo "--- 芯片/固件关键日志（期望 chipid: 0x56630001、sdiohal:probe ok）---"
+dmesg | grep -iE "uwe|sprd|wcn|chipid|sdiohal|firmware" | tail -n 40
+
+echo "--- wlan0 ---"
+if ip link show wlan0 >/dev/null 2>&1; then
+    c_grn "wlan0 已出现"
+    ip -br link show wlan0
+else
+    c_red "没有 wlan0：请看上面日志里的 chipid / firmware / sdiohal 行"
+fi
+
+echo "--- 蓝牙 hci0（Debian13 无 hciconfig，用 sysfs 判断）---"
+if [ -d /sys/class/bluetooth/hci0 ]; then
+    c_grn "hci0 已出现；用 'bluetoothctl list' 或 'btmgmt power on' 操作"
+else
+    c_ylw "尚无 hci0（Wi-Fi 正常时蓝牙可稍后单独排查）"
+fi
