@@ -32,7 +32,8 @@ request_firmware 找不到固件、报 marlin download timeout。
 
   5. 固件路径 unisoc -> uwe5621ds（wcn_boot.c / rf_marlin3.c / dbg_ini_util.c）
 
-以下七组是 mainline 6.11~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
+以下八组是 mainline 6.11~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖
+（第 13 组是运行期缺陷，其余为编译期/链接期）：
 
   6. MODULE_IMPORT_NS 参数须为字符串字面量（6.13 起；wcn_boot.c / wl_core.c）
   7. del_timer()/del_timer_sync() -> timer_delete()/timer_delete_sync()（6.15 移除旧名）
@@ -47,6 +48,9 @@ request_firmware 找不到固件、报 marlin download timeout。
  12. sched_setscheduler() 自 5.9 起不再对模块导出，改用 sched_set_fifo()/
      sched_set_fifo_low()（BSP/sdio/sdiohal_tx.c、sdiohal_rx.c、WIFI/rx_msg.c、
      WIFI/tx_msg.c；BSP/usb/ 与 BSP/pcie/ 的同类调用不在 SDIO 编译范围，保持原样）
+ 13. BT/tty-sdio/tty.c 的 mtty_match_table 缺全零终止项（运行期缺陷）：
+     of_match_node() 靠全零项判断表尾，缺了会沿 .rodata 越界读，踩到模块分配末尾
+     之外的未映射页就在 of_match_node/platform_match 处 Oops —— 装载 sprdbt_tty 时崩。
 
 用法
 ----
@@ -438,6 +442,32 @@ def main():
         patch_sched_fifo(_rel, 'sched_set_fifo')
     for _rel in ('WIFI/rx_msg.c', 'WIFI/tx_msg.c'):
         patch_sched_fifo(_rel, 'sched_set_fifo_low')
+
+    # P13: BT/tty-sdio/tty.c —— mtty_match_table 补齐全零终止项
+    #   驱动里一共四张 of_device_id 表（BSP 两张、WIFI 一张、BT 一张），只有这张
+    #   漏了终止项。of_match_node() 的遍历是（drivers/of/base.c，6.18.67 同款）：
+    #     for (; matches->name[0] || matches->type[0] || matches->compatible[0]; matches++)
+    #   靠末尾一条全零项收尾；缺了它会一直往 .rodata 后面越界读，一旦踩到模块
+    #   分配末尾之外的未映射页就 Oops：
+    #     Unable to handle kernel paging request ... of_match_node+0x6c
+    #     <- of_match_device <- platform_match <- __driver_attach
+    #     <- __platform_driver_register <- init_module [sprdbt_tty]
+    #   表现为 insmod sprdbt_tty.ko 段错误、蓝牙出不来（无 hci0），且该模块会以
+    #   Loading 态残留在 /proc/modules。补一条 { } 即可。
+    patch(
+        'BT/tty-sdio/tty.c',
+        'static const struct of_device_id mtty_match_table[] =\n'
+        '{\n'
+        '    { .compatible = "sprd,mtty", },\n'
+        '};\n',
+        'static const struct of_device_id mtty_match_table[] =\n'
+        '{\n'
+        '    { .compatible = "sprd,mtty", },\n'
+        '    /* [mainline-6.18] 必须有全零终止项：of_match_node() 靠它判断表尾，\n'
+        '     * 缺了会沿 .rodata 越界读，踩到模块末尾未映射页即 Oops（装载即崩）。 */\n'
+        '    { },\n'
+        '};\n',
+        'tty.c 给 mtty_match_table 补 of_match_node 终止项')
 
     print('OK' if ok else 'PARTIAL/FAIL')
     return 0 if ok else 1

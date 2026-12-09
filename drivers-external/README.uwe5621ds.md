@@ -88,13 +88,13 @@
 > 备用位置：把两个固件放进 `firmware-external/uwe5621/`，构建后随 rootfs 分发到
 > `/lib/firmware/uwe5621ds/`。
 
-## 5. mainline 6.18 适配补丁（12 组）
+## 5. mainline 6.18 适配补丁（13 组）
 
 CoreELEC 源同时面向 Amlogic 5.15 定制内核与 Android common16-6.12，其 Makefile
 默认打开若干「给 5.15 vendor backport」的开关；本项目跑 mainline 6.18.y，必须抹平。
 另外 Goke + GK6323AB 分支引用了两个原厂私有符号，主线无实现；且源的固件路径写死
 `/lib/firmware/unisoc/`，与本项目 rootfs 约定不符。以上五组（5.1~5.5）之外，
-6.18 相对 5.15 又有七个 API 变化（5.6~5.12），CoreELEC 源未覆盖。十二组均由
+6.18 相对 5.15 又有多处变化（5.6~5.13），CoreELEC 源未覆盖。十三组均由
 `scripts/patch-uwe5621-mainline.py` 就地修改（幂等）。
 
 ### 5.1 去掉 `-DWCN_FILLDIR_RETURNS_INT`（`BSP/Makefile`）
@@ -227,6 +227,28 @@ Goke + GK6323AB 分支引用了两个原厂内核才有的符号，mainline 无�
   调用都不在 `CONFIG_WCN_SDIO` 的编译范围，未改动。
 - **include 链已核实可达**：`sdiohal.h` 第 12 行直接 `#include <linux/sched.h>`；
   WIFI 两个文件经 `<linux/kthread.h>` 到达同一头文件。
+
+### 5.13 `mtty_match_table` 缺全零终止项（`BT/tty-sdio/tty.c`）
+
+- **现象**：装载 `sprdbt_tty.ko` 立刻段错误，`dmesg` 里
+  `Unable to handle kernel paging request at virtual address ffff800079037048`
+  （`pgd=0`，未映射），栈为
+  `of_match_node+0x6c <- of_match_device <- platform_match <- __driver_attach
+  <- bus_add_driver <- driver_register <- __platform_driver_register
+  <- init_module [sprdbt_tty]`；蓝牙起不来（无 `hci0`）。这条 fault 与
+  Wi-Fi 无关，Wi-Fi 侧 `wlan0` 此时已正常。
+- **根因**：驱动里一共四张 `of_device_id` 表——BSP 的 `wcn_match_table`、
+  `marlin_match_table`，WIFI 的 `sprdwl_of_match`，BT 的 `mtty_match_table`。
+  前三张都有一行全零收尾（`{ },`），只有 BT 这张没有。而 6.18.67 的
+  `of_match_node()` 遍历是
+  `for (; matches->name[0] || matches->type[0] || matches->compatible[0]; matches++)`
+  （`drivers/of/base.c`），**靠全零项判断表尾**；缺了它会沿 `.rodata` 一直越界读，
+  一旦踩到模块末尾分配之外的未映射页就 Oops。是否踩到取决于该表的落位，
+  所以同一次构建里也可能"有时能载入"——但故障是确定的。
+- **修法**：给该表补一行全零终止项 `{ },`。
+- **配套**：`board/add_wifi.sh` 的 `is_loaded()` 只认 `/proc/modules` 里状态为
+  `Live` 的模块——初始化崩溃的模块会以 `Loading` 态残留，否则会被误判成"已加载"
+  而静默跳过，蓝牙一直起不来却看不到提示；失败诊断里也新增了这条专属判断。
 
 ## 6. 模块加载时序
 
@@ -386,7 +408,7 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
 
 ## 12. 能抄与不能抄
 
-- **能抄**：驱动本体、§5 十一组补丁、§4 固件布局与命名、§6 加载时序——都与 SoC 无关。
+- **能抄**：驱动本体、§5 十三组补丁、§4 固件布局与命名、§6 加载时序——都与 SoC 无关。
 - **不能抄**：Amlogic 平台 `meson-gx` 的「多 slot / 时分复用 / fastpath」与 e900 的引脚、
   overlay 写法。那是为「Wi-Fi 与 SD 卡共用同一条总线」造的；**本板 SDIO 是独立控制器
   （mmc1 `0xf9c40000`），不共用，也就不需要这套时分折腾**。

@@ -36,8 +36,10 @@ dump_bsp_state() {
     dmesg | grep -iE "uwe|sprd|wcn|chipid|sdiohal|marlin|firmware" | tail -n 50
 }
 
-# 已加载则跳过（可重复运行）
-is_loaded() { lsmod | awk '{print $1}' | grep -qx "$1"; }
+# 已加载则跳过（可重复运行）。只认状态为 Live 的模块：初始化崩溃的模块会以
+# Loading 态残留在 /proc/modules，若只按名字匹配会被误判为"已加载"而跳过，
+# 于是蓝牙始终起不来却看不到任何提示。
+is_loaded() { awk -v m="$1" '$1 == m && $5 == "Live" { found = 1 } END { exit !found }' /proc/modules; }
 
 need_root() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -84,9 +86,15 @@ insmod_ko() {  # $1=ko路径  $2=模块名
     if [ $? -ne 0 ]; then
         c_red "insmod $ko 失败，下面是最近的内核日志（含 Oops 头部，请整段复制）："
         dmesg | tail -n 150
-        # 定向诊断：WIFI 崩在 __wait_for_common 且更早报 wakeup source 注册失败，
-        # 基本就是内核缺 CONFIG_PM_SLEEP（wakeup_source_register 成了返回 NULL 的空桩）。
-        if dmesg | grep -qE "wakeup source register error|cant't get vif, ctx_id"; then
+        # 只看最后 60 行，避免 dmesg 里上次启动/上次失败的旧行误触发诊断。
+        recent="$(dmesg | tail -n 60)"
+        if printf '%s\n' "$recent" | grep -qE "of_match_node|platform_match"; then
+            c_red "诊断：sprdbt_tty 的 mtty_match_table 缺全零终止项（蓝牙专属）。"
+            c_red "  of_match_node() 靠全零项判断表尾，缺了会沿 .rodata 越界读，踩到"
+            c_red "  模块分配末尾之外的未映射页 -> 在 of_match_node/platform_match 处 Oops。"
+            c_red "  修复：重新 ./scripts/fetch-uwe5622.sh（补丁 P13 会补上终止项）后重编、"
+            c_red "  重装模块；崩溃过的模块会以 Loading 态残留在 /proc/modules，先重启一次再试。"
+        elif printf '%s\n' "$recent" | grep -qE "wakeup source register error"; then
             c_red "诊断：内核缺 CONFIG_PM_SLEEP（CONFIG_SUSPEND 未开）。"
             c_red "  wakeup_source_register() 退化为返回 NULL 的空桩 -> sprdwl_cmd_init() 提前 return、"
             c_red "  跳过 init_completion() -> sprdwl_sync_version() 对全零 completion 调"
