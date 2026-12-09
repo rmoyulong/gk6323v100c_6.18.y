@@ -28,6 +28,14 @@ c_red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 c_grn()   { printf '\033[32m%s\033[0m\n' "$*"; }
 c_ylw()   { printf '\033[33m%s\033[0m\n' "$*"; }
 
+# BSP 阶段状态快照：能否看到 chipid，决定后面 WIFI 能不能起来
+dump_bsp_state() {
+    echo "--- BSP 装载后：SDIO 设备 ---"
+    ls /sys/bus/sdio/devices 2>/dev/null || echo "(无 /sys/bus/sdio/devices)"
+    echo "--- BSP 装载后：chipid / sdiohal / firmware 关键日志 ---"
+    dmesg | grep -iE "uwe|sprd|wcn|chipid|sdiohal|marlin|firmware" | tail -n 50
+}
+
 # 已加载则跳过（可重复运行）
 is_loaded() { lsmod | awk '{print $1}' | grep -qx "$1"; }
 
@@ -74,8 +82,8 @@ insmod_ko() {  # $1=ko路径  $2=模块名
     fi
     insmod "$ko"
     if [ $? -ne 0 ]; then
-        c_red "insmod $ko 失败，下面是最近的内核日志："
-        dmesg | tail -n 30
+        c_red "insmod $ko 失败，下面是最近的内核日志（含 Oops 头部，请整段复制）："
+        dmesg | tail -n 150
         exit 1
     fi
     c_grn "insmod $(basename "$ko") 完成"
@@ -92,6 +100,9 @@ load_dep mac80211
 insmod_ko "$BSP" uwe5621_bsp_sdio
 c_ylw "等 3 秒，让 SDIO 桥就绪并读取 chipid ..."
 sleep 3
+
+# 关键取证点：这一步若没有 chipid，后面 WIFI 起来就会崩
+dump_bsp_state
 
 # 3) Wi-Fi
 insmod_ko "$WIFI" sprdwl_ng
