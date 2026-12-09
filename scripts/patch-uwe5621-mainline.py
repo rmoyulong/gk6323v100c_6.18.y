@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""在 CoreELEC/uwe5631-aml 无线驱动源码上打 mainline linux-6.18.y 适配补丁（幂等）。
+
+为什么需要这些补丁
+------------------
+CoreELEC 的 uwe5631-aml 同时面向 Amlogic 平台（含其 5.15 定制内核）与
+Android common16-6.12。它的 Makefile 默认打开若干「给 5.15 vendor 内核
+backport」的强制开关，而本项目跑的是 mainline linux-6.18.y，这些开关在
+6.18 上会直接导致编译失败：
+
+  1. BSP/Makefile  -DWCN_FILLDIR_RETURNS_INT
+     6.18 的 filldir_t 返回 bool（include/linux/fs.h），强制 int 版
+     find_callback 会「函数指针类型不兼容」编译失败。
+  2. WIFI/Makefile -DWCN_CFG80211_CH_SWITCH_NOTIFY_HAS_PUNCT_BITMAP
+     6.18 的 cfg80211_ch_switch_notify 只有 3 个参数，强制 4 参调用
+     会「too many arguments」编译失败。
+  3. WIFI/Makefile -DWCN_CFG80211_HAS_MLO_LINK_ID
+     6.18 的 cfg80211_ops 本就带 MLO link_id，wcn_kcompat.h 的
+     `#elif LINUX_VERSION_CODE >= 6.1` 已自动提供，强制多余。
+
+另外 Goke + GK6323AB 分支（本板所走分支）引用了两个原厂私有符号，
+mainline 无实现，必须抹平：
+
+  4. gokechip_chip_power() / mmc_sdio_set_detect()
+
+固件路径需要补丁：CoreELEC 源的固件搜索根与 request_firmware 名都写死
+/lib/firmware/unisoc/（BSP/platform/wcn_boot.c 的 UNISOC_FW_PATH_DEFAULT
+与 WCN_FW_REQUEST_NAME、WIFI/dbg_ini_util.c 的 wifi_dbg.ini），与本项目
+rootfs 约定的 /lib/firmware/uwe5621ds/ 不一致，须改回 uwe5621ds，否则
+request_firmware 找不到固件、报 marlin download timeout。
+
+  5. 固件路径 unisoc -> uwe5621ds（wcn_boot.c / rf_marlin3.c / dbg_ini_util.c）
+
+用法
+----
+  ./scripts/patch-uwe5621-mainline.py <源码根目录> [--check]
+  --check  只报告会改什么，不落盘。
+退出码 0 = 全部就位（含「已是目标态」），1 = 有未匹配项需人工核对。
+"""
+import os
+import sys
+
+
+def main():
+    argv = sys.argv[1:]
+    positional = [a for a in argv if not a.startswith('--')]
+    if len(positional) != 1:
+        print(__doc__)
+        return 2
+    root = positional[0]
+    check = '--check' in argv
+    ok = True
+
+    def patch(rel, old, new, label, count=1):
+        nonlocal ok
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            print(f'  ! 缺文件 {rel}（{label}）')
+            ok = False
+            return
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        if old not in s:
+            if new in s:
+                print(f'  = 已是目标态（幂等跳过）：{label}')
+            else:
+                print(f'  ? 未匹配到原文：{label}  ({rel})')
+                ok = False
+            return
+        if check:
+            print(f'  > 将改：{label}  ({rel})')
+            return
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write(
+            s.replace(old, new, count))
+        print(f'  + 已写入：{label}  ({rel})')
+
+    # P1: BSP/Makefile —— 去掉 filldir int 强制（6.18 是 bool）
+    patch(
+        'BSP/Makefile',
+        '# filldir_t, comment the line back out.\n'
+        'ccflags-y += -DWCN_FILLDIR_RETURNS_INT\n',
+        '# filldir_t, comment the line back out.\n'
+        '#\n'
+        '# [mainline-6.18] 本行已注释：mainline 6.18 的 filldir_t 返回 bool\n'
+        '# （include/linux/fs.h: typedef bool (*filldir_t)(struct dir_context *, ...)），\n'
+        '# 而强制 -D 会让 wcn_parn_parser.c 选用 int 版 find_callback，编译期\n'
+        '# 函数指针类型不兼容报错。注释掉后走源码里\n'
+        '# `#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5,1,0)` 的 bool 分支。\n'
+        '#ccflags-y += -DWCN_FILLDIR_RETURNS_INT\n',
+        'BSP/Makefile 去掉 -DWCN_FILLDIR_RETURNS_INT（6.18 filldir 返回 bool）')
+
+    # P2: WIFI/Makefile —— 去掉两个 5.15 专属 cfg80211 开关
+    patch(
+        'WIFI/Makefile',
+        'ccflags-y += -DWCN_CFG80211_HAS_MLO_LINK_ID\n'
+        'ccflags-y += -DWCN_CFG80211_CH_SWITCH_NOTIFY_HAS_PUNCT_BITMAP\n',
+        '# [mainline-6.18] 以下两行已注释，都是 CoreELEC Amlogic 5.15 内核的强制开关：\n'
+        '#   -DWCN_CFG80211_CH_SWITCH_NOTIFY_HAS_PUNCT_BITMAP 让 cmdevt.c 按 4 参数调用\n'
+        '#     cfg80211_ch_switch_notify(dev, chandef, link_id, punct_bitmap)，而 mainline\n'
+        '#     6.18 的签名只有 3 参数（include/net/cfg80211.h），保留即 too many arguments。\n'
+        '#   -DWCN_CFG80211_HAS_MLO_LINK_ID：mainline 6.18 的 cfg80211_ops 本就带 MLO\n'
+        '#     link_id，wcn_kcompat.h 的 `#elif LINUX_VERSION_CODE >= 6.1` 自动提供，无需强制。\n'
+        '#ccflags-y += -DWCN_CFG80211_HAS_MLO_LINK_ID\n'
+        '#ccflags-y += -DWCN_CFG80211_CH_SWITCH_NOTIFY_HAS_PUNCT_BITMAP\n',
+        'WIFI/Makefile 去掉两个 5.15 专属 cfg80211 开关')
+
+    # P3: wcn_boot.c —— 去掉原厂私有符号 gokechip_chip_power
+    patch(
+        'BSP/platform/wcn_boot.c',
+        'extern int gokechip_chip_power(void *pData, bool bBlocked);\n',
+        '/* [mainline-6.18] gokechip_chip_power() 是原厂私有符号，mainline 无实现，\n'
+        ' * 由下方 gk_gpio_set_value() 的空操作替代。 */\n',
+        'wcn_boot.c 删除 gokechip_chip_power extern')
+    patch(
+        'BSP/platform/wcn_boot.c',
+        'static unsigned int gk_gpio_set_value(unsigned int gpio, unsigned int value)\n'
+        '{\n'
+        '\tgokechip_chip_power(NULL, value ? 0 : 1);\n'
+        '}\n',
+        'static unsigned int gk_gpio_set_value(unsigned int gpio, unsigned int value)\n'
+        '{\n'
+        '\t/* [mainline-6.18] 原厂在此调 gokechip_chip_power()；mainline 无此符号。\n'
+        '\t * 本板 WCN 上电由设备树 mmc-pwrseq(GPIO4_3) 完成，这里空操作。\n'
+        '\t * 原函数本身缺 return，一并补齐。 */\n'
+        '\t(void)gpio;\n'
+        '\t(void)value;\n'
+        '\treturn 0;\n'
+        '}\n',
+        'wcn_boot.c gk_gpio_set_value 改空操作')
+
+    # P4: sdiohal_main.c —— 去掉原厂私有符号 mmc_sdio_set_detect
+    patch(
+        'BSP/sdio/sdiohal_main.c',
+        'extern int mmc_sdio_set_detect(int sdio_det);\n',
+        '/* [mainline-6.18] mmc_sdio_set_detect() 是原厂私有符号，mainline 无实现。 */\n',
+        'sdiohal_main.c 删除 mmc_sdio_set_detect extern')
+    patch(
+        'BSP/sdio/sdiohal_main.c',
+        'void sdiohal_set_card_present(bool enable)\n'
+        '{\n'
+        '\tsdiohal_info("%s enable:%d\\n", __func__, enable);\n'
+        '\tmmc_sdio_set_detect(enable);\n'
+        '}\n',
+        'void sdiohal_set_card_present(bool enable)\n'
+        '{\n'
+        '\t/* [mainline-6.18] 原厂在此调 mmc_sdio_set_detect()；mainline 无此符号。\n'
+        '\t * 本板 SDIO 在线检测由 dwmmc + mmc-pwrseq 负责，这里仅打日志。 */\n'
+        '\tsdiohal_info("%s enable:%d\\n", __func__, enable);\n'
+        '}\n',
+        'sdiohal_main.c sdiohal_set_card_present 去调用')
+
+    # P5: 固件路径 unisoc -> uwe5621ds
+    # CoreELEC 源把固件搜索根与 request_firmware 名都写死 /lib/firmware/unisoc/，
+    # 而本项目 rootfs 约定 /lib/firmware/uwe5621ds/。不改则 request_firmware()
+    # 快路径（WCN_FW_REQUEST_NAME "unisoc/wcnmodem.bin"）与 filp_open 回退循环
+    # 首候选（UNISOC_FW_PATH_DEFAULT）都指向不存在的目录，固件加载失败。
+    # 只替换带目录前缀的串，避开 dts 属性名 "unisoc,uwe_bsp" 等。
+    patch(
+        'BSP/platform/wcn_boot.c',
+        '/lib/firmware/unisoc',
+        '/lib/firmware/uwe5621ds',
+        'wcn_boot.c 固件搜索根 UNISOC_FW_PATH_DEFAULT 改 uwe5621ds', -1)
+    patch(
+        'BSP/platform/wcn_boot.c',
+        'unisoc/wcnmodem.bin',
+        'uwe5621ds/wcnmodem.bin',
+        'wcn_boot.c request_firmware 名改 uwe5621ds/wcnmodem.bin', -1)
+    patch(
+        'BSP/platform/wcn_boot.c',
+        'unisoc/wcnmodem_usb.bin',
+        'uwe5621ds/wcnmodem_usb.bin',
+        'wcn_boot.c request_firmware 名改 uwe5621ds/wcnmodem_usb.bin', -1)
+    patch(
+        'WIFI/rf_marlin3.c',
+        '/lib/firmware/unisoc',
+        '/lib/firmware/uwe5621ds',
+        'rf_marlin3.c 板级 ini 默认目录 WIFI_BOARD_CFG_PATH 改 uwe5621ds', -1)
+    patch(
+        'WIFI/dbg_ini_util.c',
+        '/lib/firmware/unisoc',
+        '/lib/firmware/uwe5621ds',
+        'dbg_ini_util.c wifi_dbg.ini 默认路径改 uwe5621ds', -1)
+
+    print('OK' if ok else 'PARTIAL/FAIL')
+    return 0 if ok else 1
+
+
+sys.exit(main())

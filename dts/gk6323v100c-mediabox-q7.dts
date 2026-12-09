@@ -267,3 +267,18 @@
 		};
 	};
 };
+
+/*
+ * UNISOC UWE5621DS 板载无线（Wi-Fi + 蓝牙）。
+ * CoreELEC/uwe5631-aml 驱动在 Goke 分支下关闭了 CONFIG_WCN_PARSE_DTS，
+ * 不从设备树读 GPIO/时钟/regulator；模组上电由上面的 wlan_pwrseq
+ * （mmc-pwrseq-simple，GPIO4_3）负责，SDIO 总线经 &sdio 枚举。
+ * 本节点只为给无线 platform driver 提供 of_match 挂载点
+ * （compatible = "unisoc,uwe_bsp"）：没有它 marlin_probe() 不会被调用，
+ * 驱动不加载，表现为只有 SDIO 卡而无 wlan0。
+ */
+/ {
+	uwe_bsp: uwe_bsp {
+		compatible = "unisoc,uwe_bsp";
+	};
+};

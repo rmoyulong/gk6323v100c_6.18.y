@@ -62,7 +62,8 @@
 │   ├── bundle-skeleton.bin              p4 引导码骨架（25,472 字节，三份整机包一致）
 │   ├── make-modules-tar.sh              把 lib/modules/<release>/ 打成 modules.tar.gz
 │   ├── make-kernel-img.py               就地改「作者原版」kernel.img 的内存/CMA（1 GiB）
-│   ├── fetch-uwe5622.sh                 拉取并打补丁 UWE5621DS 树外驱动
+│   ├── fetch-uwe5622.sh                 拉取 UWE5621DS 树外驱动（CoreELEC 源）
+│   ├── patch-uwe5621-mainline.py        UWE5621DS 的 mainline 6.18 适配补丁（幂等）
 │   ├── patch-dtb-fallback.sh            （旧 18 分区路线）DTB 兜底启动补丁
 │   └── mk-images.sh                     （旧 18 分区路线）打包 boot.img / dtbo.img
 ├── docs/

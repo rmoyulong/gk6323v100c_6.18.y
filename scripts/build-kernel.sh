@@ -92,38 +92,49 @@ make -C "$KERNEL" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
     INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
 
 # ---------------------------------------------------------------------------
-# 可选：编译树外无线驱动 UWE5621DS（不在主线），编进 modules.tar.gz。
+# 可选：编译树外无线驱动 UWE5621DS（CoreELEC/uwe5631-aml 源，Goke 分支），
+# 编进 modules.tar.gz。
 #
-# 这是标准 kbuild 外部模块，入口必须是
-#   make -C <内核树> M=<驱动目录> ... modules
-# 不能反过来用 make -C <驱动目录>：那样 kbuild 不介入，顶层 Makefile 里的
-# $(src) 为空，会报 `cd: can't cd to /unisocwcn/` 与 `No rule to make target`。
-# 三个 CONFIG 与上游 dkms.conf 的 MAKE 行保持一致：
-#   CONFIG_AW_WIFI_DEVICE_UWE5622=y 选中 unisocwcn WCN 核心（产出 uwe5622_bsp_sdio）
-#   CONFIG_WLAN_UWE5622=m            产出 sprdwl_ng（Wi-Fi）
-#   CONFIG_TTY_OVERY_SDIO=m          产出 sprdbt_tty（蓝牙 TTY over SDIO）
-# 传的是 UWE5622 选择宏，与坑一守卫强制置 n 的 UWE5621 宏不冲突。
+# 三个模块都是标准 kbuild 外部模块，入口必须是
+#   make -C <内核树> M=<模块目录> ... modules
+# 不能反过来用 make -C <驱动目录>：那样 kbuild 不介入，$(src) 为空。
+#
+# 顶层自带的 Makefile 是 Amlogic 专用（写死 CFG_AML_WIFI_DEVICE_UWE5621=y），
+# 本板走 Goke 分支，故这里不调它，按实际三段调用：
+#   BSP  CFG_GK_WIFI_DEVICE_UWE5621=y CFG_GK_WIFI_GK6323AB=y -> uwe5621_bsp_sdio.ko
+#   WIFI 同组宏 + UNISOC_WIFI_CUS_CONFIG=<ini 目录>          -> sprdwl_ng.ko
+#   BT   同组宏 + CURFOLDER=<BSP 目录>                        -> sprdbt_tty.ko
+# 顺序不可颠倒：WIFI 与 BT 都经各 Makefile 的 KBUILD_EXTRA_SYMBOLS 解析
+# BSP 导出的符号，BSP 必须先把 Module.symvers 编出来。
 # ---------------------------------------------------------------------------
 EXT_DRV="$ROOT/drivers-external/uwe5621"
 MODTREE="$OUT/modules/lib/modules/$REL"
-if [[ -f "$EXT_DRV/Makefile" ]]; then
-    echo "== 编译树外 UWE5621DS 驱动（kbuild M= 外部模块）"
-    make -C "$KERNEL" M="$EXT_DRV" \
-        ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
-        KERNELRELEASE="$REL" \
-        CONFIG_AW_WIFI_DEVICE_UWE5622=y \
-        CONFIG_WLAN_UWE5622=m \
-        CONFIG_TTY_OVERY_SDIO=m \
-        modules
+UWE_GK_MACROS=(CFG_GK_WIFI_DEVICE_UWE5621=y CFG_GK_WIFI_GK6323AB=y)
+if [[ -f "$EXT_DRV/BSP/Makefile" ]]; then
+    echo "== 编译树外 UWE5621DS 驱动（CoreELEC 源 / Goke GK6323AB 分支）"
+
+    echo "  - BSP（uwe5621_bsp_sdio.ko）"
+    make -C "$KERNEL" M="$EXT_DRV/BSP" \
+        ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" KERNELRELEASE="$REL" \
+        "${UWE_GK_MACROS[@]}" modules
+
+    echo "  - WIFI（sprdwl_ng.ko）"
+    make -C "$KERNEL" M="$EXT_DRV/WIFI" \
+        ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" KERNELRELEASE="$REL" \
+        "${UWE_GK_MACROS[@]}" \
+        UNISOC_WIFI_CUS_CONFIG="/lib/firmware/uwe5621ds" modules
+
+    echo "  - BT（sprdbt_tty.ko）"
+    make -C "$KERNEL" M="$EXT_DRV/BT/tty-sdio" \
+        ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" KERNELRELEASE="$REL" \
+        "${UWE_GK_MACROS[@]}" \
+        CURFOLDER="$EXT_DRV/BSP" modules
 
     # 装进模块树 extra/uwe5621/，随 modules.tar.gz 一起进 rootfs
-    # WCN 核心模块名 = <BSP_CHIP_ID>_bsp_sdio：走上游 dkms.conf 的
-    # CONFIG_AW_WIFI_DEVICE_UWE5622=y 时为 uwe5622_bsp_sdio.ko（个别平台宏产出 uwe5621_*）。
     install -d "$MODTREE/extra/uwe5621"
-    for ko in uwe5622_bsp_sdio.ko uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
+    for ko in uwe5621_bsp_sdio.ko sprdwl_ng.ko sprdbt_tty.ko; do
         src_ko="$(find "$EXT_DRV" -name "$ko" -print -quit)"
         if [[ -z "$src_ko" ]]; then
-            case "$ko" in uwe562?_bsp_sdio.ko) continue ;; esac
             echo "错误：树外驱动缺少 $ko" >&2; exit 1
         fi
         cp -f "$src_ko" "$MODTREE/extra/uwe5621/$ko"
@@ -132,14 +143,12 @@ if [[ -f "$EXT_DRV/Makefile" ]]; then
         fi
         echo "  + extra/uwe5621/$ko"
     done
-    ls "$MODTREE/extra/uwe5621"/*_bsp_sdio.ko >/dev/null 2>&1 \
-        || { echo "错误：树外驱动缺少 uwe562?_bsp_sdio.ko" >&2; exit 1; }
 
     # 重建 depmod，把三个树外模块加进 modules.dep
     depmod -b "$OUT/modules" "$REL"
-    echo "  depmod 已更新（含 uwe562?/uwe5622_bsp_sdio / sprdwl_ng / sprdbt_tty）"
+    echo "  depmod 已更新（含 uwe5621_bsp_sdio / sprdwl_ng / sprdbt_tty）"
 else
-    echo "== 未发现 drivers-external/uwe5621/Makefile，跳过树外无线驱动"
+    echo "== 未发现 drivers-external/uwe5621/BSP/Makefile，跳过树外无线驱动"
     echo "   先执行 ./scripts/fetch-uwe5622.sh 拉取（见 drivers-external/README.uwe5621ds.md）"
 fi
 

@@ -1,25 +1,41 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 拉取并预处理 UNISOC UWE5621DS 树外无线驱动（骨架脚本）。
+# 拉取并预处理 UNISOC UWE5621DS 树外无线驱动（CoreELEC/uwe5631-aml 源，
+# 走 Goke + GK6323AB 分支），使其能在 mainline linux-6.18.y 上编译。
 #
 # 用法：
 #   ./scripts/fetch-uwe5622.sh                拉取到 drivers-external/uwe5621/ 并打补丁
 #   ./scripts/fetch-uwe5622.sh --check        只报告会改什么，不动任何文件
-#   ./scripts/fetch-uwe5622.sh --ref REF      指定分支/tag（默认 master）
+#   ./scripts/fetch-uwe5622.sh --ref REF      指定分支/tag（默认 linux-5.15）
 #   ./scripts/fetch-uwe5622.sh --dest DIR     指定目标目录
 #   ./scripts/fetch-uwe5622.sh --repo URL     指定驱动仓库
 #
 # 环境变量：UWE5622_REPO / UWE5622_REF / UWE5622_DEST
 #
-# 本脚本只做三件事：拉取源码 -> 打 §5 的三个补丁 -> 打印固件与加载指引。
+# 为什么用 CoreELEC 这一份，而不是上游 armbian/uwe5622：
+#   上游只有全志（AW）/瑞芯微（RK）平台分支，GK6323 上 marlin_chip_en()
+#   走 dummy 分支、芯片不上电，表现为 marlin download timeout / chipid = 0 /
+#   sprdwl_ng 段错误。CoreELEC/uwe5631-aml 带完整 Goke 分支
+#   （CFG_GK_WIFI_DEVICE_UWE5621=y）+ GK6323AB 子分支（关 ADMA、开
+#   INBAND_INT 与 512 块），且已在其 PORTING_NOTES 记录真机
+#   chipid 0x56630001、sdiohal:probe ok。
+#   分支固定 linux-5.15。远端默认分支（HEAD）就是它，本仓补丁按它的源码写；
+#   master 是更早一代（固件名 / cfg80211 开关 / unisoc 路径都不同），不要拿它。
+#
+# 本脚本只做三件事：拉取源码 -> 打 mainline 适配补丁 -> 打印固件与加载指引。
 # 不做交叉编译；编译由 scripts/build-kernel.sh 或 CI 负责（见 README.uwe5621ds.md）。
 set -Eeuo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-UWE5622_REPO=${UWE5622_REPO:-https://github.com/armbian/uwe5622}
-UWE5622_REF=${UWE5622_REF:-master}
+UWE5622_REPO=${UWE5622_REPO:-https://github.com/CoreELEC/uwe5631-aml}
+# 分支固定 linux-5.15：远端默认分支（HEAD）就是它，本仓补丁按它的源码写。
+# master 是更早一代：固件名做成「子目录写进 WCN_FW_NAME」（"unisoc/wcnmodem.bin"），
+# 没有 WCN_FW_REQUEST_NAME，也没有 rf_marlin3.c / dbg_ini_util.c 的
+# /lib/firmware/unisoc 路径和 Amlogic 5.15 backport 开关；套本仓补丁会多处不匹配，
+# 固件路径也改不到 uwe5621ds，芯片仍加载不到固件。
+UWE5622_REF=${UWE5622_REF:-linux-5.15}
 DEST=${UWE5622_DEST:-$ROOT/drivers-external/uwe5621}
 FW_DIR=${UWE5622_FW_DIR:-uwe5621ds}
 FW_NAME=${UWE5622_FW_NAME:-wcnmodem.bin}
@@ -27,7 +43,7 @@ FW_INI=${UWE5622_FW_INI:-wifi_56630001_3ant.ini}
 
 CHECK=0
 usage() {
-    sed -n '3,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -83,113 +99,35 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. 结构自检
+# 2. 结构自检（CoreELEC 布局：BSP/ + WIFI/ + BT/tty-sdio/）
 # ---------------------------------------------------------------------------
 step "2/4 校验目录结构"
-for sub in unisocwcn unisocwifi; do
+for sub in BSP WIFI; do
     if [[ -d "$DEST/$sub" ]]; then
         say "  找到 $sub/"
     else
         warn "未找到 $DEST/$sub（驱动目录名可能已变，请人工核对）"
     fi
 done
-[[ -d "$DEST/tty-sdio" ]] && say "  找到 tty-sdio/（蓝牙）" \
-    || say "  未找到 tty-sdio/（蓝牙可选，不影响 Wi-Fi）"
+[[ -d "$DEST/BT/tty-sdio" ]] && say "  找到 BT/tty-sdio/（蓝牙）" \
+    || say "  未找到 BT/tty-sdio/（蓝牙可选，不影响 Wi-Fi）"
+[[ -f "$DEST/BSP/fw/$FW_NAME" ]] \
+    && say "  源内自带固件 BSP/fw/$FW_NAME（可直接拷进 rootfs）" \
+    || say "  源内未见 BSP/fw/$FW_NAME（固件另放 rootfs 的 /lib/firmware/$FW_DIR/ 即可）"
 
 # ---------------------------------------------------------------------------
-# 3. 打三个补丁（见 README.uwe5621ds.md §5）
+# 3. 打 mainline 6.18 适配补丁（见 README.uwe5621ds.md §5）
 # ---------------------------------------------------------------------------
-step "3/4 打补丁"
-
-# 幂等：把一段文本插到文件最前面
-ensure_head() {
-    local file=$1 marker=$2 snippet=$3
-    [[ -f "$file" ]] || { warn "未找到 $file（当心目录改名），跳过：$marker"; return 0; }
-    if grep -qF "$marker" "$file"; then say "  已存在：$marker"; return 0; fi
-    [[ $CHECK -eq 1 ]] && { say "  [check] 将写入 $marker -> $file"; return 0; }
-    { printf '%s\n' "$snippet"; cat "$file"; } > "$file.tmp" && mv "$file.tmp" "$file"
-    say "  已写入：$marker -> $file"
-}
-
-# 坑一：平台宏污染，把 RK/AW 宏强制置 n
-patch_aml_guard() {
-    local mk
-    for mk in "$DEST/unisocwcn/Makefile" "$DEST/Makefile"; do
-        [[ -f "$mk" ]] || continue
-        ensure_head "$mk" 'AML_PLATFORM_GUARD' \
-'# AML_PLATFORM_GUARD(GK6323V100C): 阻止其它平台宏注入 -DCONFIG_WCN_PARSE_DTS，
-# 否则本平台静态 platform_device 会被裁掉，probe 前即 Oops。见 README §5 坑一。
-CONFIG_RK_WIFI_DEVICE_UWE5621 := n
-CONFIG_AW_WIFI_DEVICE_UWE5621 := n'
-    done
-    return 0
-}
-
-# 坑二：WCN_FW_NAME 漏了 uwe5621ds/ 前缀
-patch_fw_name() {
-    local f found=0
-    while IFS= read -r f; do
-        [[ -n "$f" ]] || continue
-        found=1
-        if grep -q "${FW_DIR}/${FW_NAME}" "$f"; then say "  已是带前缀写法：$f"; continue; fi
-        if ! grep -q "\"${FW_NAME}\"" "$f"; then
-            say "  $f 含 WCN_FW_NAME 但未匹配字面量 \"${FW_NAME}\"，请人工核对"
-            continue
-        fi
-        [[ $CHECK -eq 1 ]] && { say "  [check] 将在 $f 中把 \"${FW_NAME}\" -> \"${FW_DIR}/${FW_NAME}\""; continue; }
-        sed -i "s#\"${FW_NAME}\"#\"${FW_DIR}/${FW_NAME}\"#g" "$f"
-        say "  已改固件名：$f"
-    done < <(grep -rl --include='*.[ch]' --include='*.mk' --include='Makefile*' \
-                  'WCN_FW_NAME' "$DEST" 2>/dev/null || true)
-    [[ $found -eq 0 ]] && warn "未匹配到 WCN_FW_NAME（驱动可能改名），请人工核对"
-    return 0
-}
-
-# 坑三：校准 ini 查找目录默认是 /lib/firmware，本平台固件统一放 uwe5621ds/ 子目录。
-# 注意 CUSTOMIZE_WIFI_CFG_PATH 在 rf_marlin3.c 里是「目录」：驱动会在其后 strcat
-# 动态文件名 wifi_%8x_%dant.ini（实测 chipid 0x56630001、3 天线 -> wifi_56630001_3ant.ini），
-# 所以这里只能给目录、不能给 $(src)/文件（运行时不存在源码树，且会被再拼一次文件名）。
-#
-# wcnmodem.bin 有两条取固件路径，必须同时落在 /lib/firmware/uwe5621ds/：
-#   ① request_firmware(WCN_FW_NAME)：坑二已把名字改成 "uwe5621ds/wcnmodem.bin"，
-#      内核固件加载器以 /lib/firmware/ 为搜索根，直接命中子目录；
-#   ② 直读分支 load_firmware_data_path(wcn_fw_path[0] + WCN_FW_NAME)：
-#      上游把 wcn_fw_path[0] 定义成 "/lib/firmware/uwe5622/"，拼上带前缀的名字会变成
-#      /lib/firmware/uwe5622/uwe5621ds/wcnmodem.bin（双前缀、打不开）。
-# 正解是把上游 UNISOC_FW_PATH_CONFIG 就地改成搜索根 "/lib/firmware/"（不能在文件头 export
-# 同名变量——原 Makefile 后段的 := 会把它覆盖回去），于是 ② 也拼成
-# /lib/firmware/ + uwe5621ds/wcnmodem.bin，两条路径一次命中。
-patch_cus_config() {
-    local mk="$DEST/Makefile"
-    [[ -f "$mk" ]] || { warn "未找到 $mk（当心目录改名），跳过：UNISOC_WIFI_CUS_CONFIG 与固件搜索根"; return 0; }
-
-    # ini 目录（顶层 Makefile 原本无同名定义，头部 export 即可被子 Makefile 消费）
-    ensure_head "$mk" 'UNISOC_WIFI_CUS_CONFIG' \
-"# GK6323V100C: 校准 ini 查找目录（运行时），驱动再拼 wifi_<chipid>_<n>ant.ini。
-# 见 README §5 坑三。该值是目录，不是文件。
-export UNISOC_WIFI_CUS_CONFIG := /lib/firmware/${FW_DIR}"
-
-    # wcnmodem.bin 直读分支搜索根：上游 /lib/firmware/uwe5622/ -> /lib/firmware/
-    if grep -q 'UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/uwe5622/"' "$mk"; then
-        sed -i 's#UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/uwe5622/"#UNISOC_FW_PATH_CONFIG := "/lib/firmware/"#' "$mk"
-        say "  已修正 wcnmodem 直读搜索根：/lib/firmware/uwe5622/ -> /lib/firmware/（与带前缀固件名配合）"
-    elif grep -q 'UNISOC_FW_PATH_CONFIG[[:space:]]*:=[[:space:]]*"/lib/firmware/"' "$mk"; then
-        say "  wcnmodem 直读搜索根已是 /lib/firmware/，跳过"
+step "3/4 打 mainline 6.18 适配补丁"
+PATCHER="$ROOT/scripts/patch-uwe5621-mainline.py"
+if [[ -f "$PATCHER" ]]; then
+    if [[ $CHECK -eq 1 ]]; then
+        python3 "$PATCHER" "$DEST" --check || warn "存在未匹配项，见上（上游可能已改，请人工核对 README §5）"
     else
-        warn "  未匹配到上游 UNISOC_FW_PATH_CONFIG 定义，请人工核对顶层 Makefile"
+        python3 "$PATCHER" "$DEST" || warn "存在未匹配项，见上（上游可能已改，请人工核对 README §5）"
     fi
-    return 0
-}
-
-if [[ $CHECK -eq 0 || -d "$DEST" ]]; then
-    say "  -- 坑一：平台宏守卫"
-    patch_aml_guard
-    say "  -- 坑二：固件名加目录前缀"
-    patch_fw_name
-    say "  -- 坑三：导出校准 ini 路径"
-    patch_cus_config
 else
-    warn "目标目录不存在，跳过补丁；请先执行一次不带 --check 的拉取"
+    warn "缺少 $PATCHER，跳过适配补丁"
 fi
 
 # ---------------------------------------------------------------------------
@@ -197,22 +135,24 @@ fi
 # ---------------------------------------------------------------------------
 step "4/4 后续步骤"
 cat <<EOF
-固件放置（进 rootfs，不进 Image）：只需以下两个文件
+固件放置（进 rootfs，不进 Image 也不进 modules.tar.gz）：只需以下两个文件
   /lib/firmware/${FW_DIR}/${FW_NAME}
   /lib/firmware/${FW_DIR}/${FW_INI}
-  （wifi.cfg 为原厂老驱动所用，本社区驱动不读，无需放入；rtl/mt76xx 是 USB 网卡固件，勿拷）
-  来源：原厂固件的 /vendor/firmware、/vendor/etc/firmware 或 rootfs 的 lib/firmware/。
-  也可放进 firmware-external/uwe5621/，构建后随 rootfs 分发。
+  来源：本源码树 BSP/fw/${FW_NAME}，或原厂固件 /vendor/firmware、
+  rootfs 的 lib/firmware/。也可放进 firmware-external/uwe5621/ 随仓库分发。
 
 编码（前置：内核 defconfig 需含 CONFIG_RTC_CLASS=y，树外 sprdbt_tty.ko 引用 rtc_time64_to_tm）：
-  ./scripts/build-kernel.sh          # 检测到 drivers-external/uwe5621/Makefile 会自动编 ko
+  ./scripts/build-kernel.sh      # 检测到 drivers-external/uwe5621/BSP/Makefile 会自动编 ko
+  编译宏（Goke 分支，与 CoreELEC 一致）：
+    CFG_GK_WIFI_DEVICE_UWE5621=y  CFG_GK_WIFI_GK6323AB=y
+  产出三个模块：uwe5621_bsp_sdio.ko / sprdwl_ng.ko / sprdbt_tty.ko
 
 板端加载时序（顺序不可颠倒，中间等 2~3 秒）：
-  insmod uwe5622_bsp_sdio.ko ; sleep 3
+  insmod uwe5621_bsp_sdio.ko ; sleep 3
   modprobe mac80211 cfg80211 ; insmod sprdwl_ng.ko
   insmod sprdbt_tty.ko ; modprobe hci_uart
 
-成功判据：ls /sys/bus/sdio/devices 出现设备（ID 0x56630001）、dmesg 无固件加载失败、出现 wlan0。
+成功判据：dmesg 出现 chipid: 0x56630001 与 sdiohal:probe ok，ip link 出现 wlan0。
 详见同级 README.uwe5621ds.md。
 EOF
 

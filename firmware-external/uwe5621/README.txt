@@ -9,8 +9,9 @@
 
   /vendor/etc/firmware/        （或 /system/etc/firmware/）
 
-注意：目录名必须与驱动源码里的固件路径宏一致（本板用 uwe5621ds/）；
-若实际拉到的驱动用 uwe5622/，请两处同步改，不要混用——混用表现为
-"固件下载看似成功、一连 AP 就崩"。
+注意：目录名必须与驱动源码里的固件路径宏一致。CoreELEC 源把固件搜索根与
+request_firmware 名都写死 /lib/firmware/unisoc/；本项目的
+scripts/patch-uwe5621-mainline.py 第 5 组补丁会把它改回
+/lib/firmware/uwe5621ds/，与本 rootfs 约定一致。放固件时不要放错目录名。
 
-详见 ../drivers-external/README.uwe5621ds.md §4 与 §5 坑二、坑三。
+详见 ../drivers-external/README.uwe5621ds.md §4。
