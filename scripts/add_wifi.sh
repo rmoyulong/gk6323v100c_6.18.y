@@ -1,3 +1,12 @@
+insmod uwe5621_bsp_sdio.ko
+sleep 3
+
+modprobe mac80211 cfg80211
+insmod sprdwl_ng.ko
+insmod sprdbt_tty.ko
+
+modprobe hci_uart
+  
 # 1) 总线应能枚举到 SDIO func（芯片 ID 期望 0x56630001）
 ls /sys/bus/sdio/devices
 dmesg | grep -i mmc1

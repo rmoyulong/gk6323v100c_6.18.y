@@ -88,13 +88,13 @@
 > 备用位置：把两个固件放进 `firmware-external/uwe5621/`，构建后随 rootfs 分发到
 > `/lib/firmware/uwe5621ds/`。
 
-## 5. mainline 6.18 适配补丁（11 组）
+## 5. mainline 6.18 适配补丁（12 组）
 
 CoreELEC 源同时面向 Amlogic 5.15 定制内核与 Android common16-6.12，其 Makefile
 默认打开若干「给 5.15 vendor backport」的开关；本项目跑 mainline 6.18.y，必须抹平。
 另外 Goke + GK6323AB 分支引用了两个原厂私有符号，主线无实现；且源的固件路径写死
 `/lib/firmware/unisoc/`，与本项目 rootfs 约定不符。以上五组（5.1~5.5）之外，
-6.18 相对 5.15 又有六个 API 变化（5.6~5.11），CoreELEC 源未覆盖。十一组均由
+6.18 相对 5.15 又有七个 API 变化（5.6~5.12），CoreELEC 源未覆盖。十二组均由
 `scripts/patch-uwe5621-mainline.py` 就地修改（幂等）。
 
 ### 5.1 去掉 `-DWCN_FILLDIR_RETURNS_INT`（`BSP/Makefile`）
@@ -206,6 +206,27 @@ Goke + GK6323AB 分支引用了两个原厂内核才有的符号，mainline 无�
   `#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)`——mainline（≥6.0）跳过，
   厂商内核（如 Amlogic 5.15）原样保留。该段只在系统 resume 时执行，
   GK6323V100C 的 bring-up 不经过；原有的 `mdelay(5)` 保留。
+
+### 5.12 `sched_setscheduler()` 自 5.9 起不再对模块导出（`BSP/sdio/sdiohal_tx.c`、`sdiohal_rx.c`、`WIFI/rx_msg.c`、`tx_msg.c`）
+
+- **现象**：编译期能过（驱动自带 `extern` 声明），链接阶段报
+  `ERROR: modpost: "sched_setscheduler" [uwe5621_bsp_sdio.ko] undefined!`。
+- **根因**：5.9 起内核移除 `sched_setscheduler()`/`sched_setscheduler_nocheck()`/
+  `sched_setattr()` 的导出（不再允许各驱动自设实时优先级）。**6.18.67 实测**：
+  `kernel/sched/syscalls.c` 里 `sched_setscheduler()` 有定义但**无** `EXPORT_SYMBOL`；
+  同一文件只导出 `sched_set_fifo` / `sched_set_fifo_low` / `sched_set_normal`
+  （均 `EXPORT_SYMBOL_GPL`），声明同在 `include/linux/sched.h`。
+- **替代**：`sched_set_fifo(p)` 设为 SCHED_FIFO、优先级 **50**（`MAX_RT_PRIO/2`）；
+  `sched_set_fifo_low(p)` 设为 SCHED_FIFO、优先级 **1**。两者都**不接**优先级参数。
+- **修法**：本板走 Goke + GK6323AB 的 SDIO 分支，实际编译到的只有四处调用——
+  `BSP/sdio/sdiohal_tx.c`（原 `SDIO_TX_TASK_PRIO=89`）、`BSP/sdio/sdiohal_rx.c`
+  （原 `SDIO_RX_TASK_PRIO=90`）改用 `sched_set_fifo(current)`；`WIFI/rx_msg.c`、
+  `WIFI/tx_msg.c`（原优先级 1）改用 `sched_set_fifo_low(current)`。只服务这一行的
+  `struct sched_param` 声明与 `param.sched_priority` 赋值一并删除。
+- `BSP/usb/wcn_usb_rx_tx.c` 的 `SCHED_RR` 调用与 `BSP/pcie/edma_engine.c` 的私有形态
+  调用都不在 `CONFIG_WCN_SDIO` 的编译范围，未改动。
+- **include 链已核实可达**：`sdiohal.h` 第 12 行直接 `#include <linux/sched.h>`；
+  WIFI 两个文件经 `<linux/kthread.h>` 到达同一头文件。
 
 ## 6. 模块加载时序
 
@@ -336,6 +357,8 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
 - **只有 SDIO 卡、无 wlan0**：缺 §9.3 的 `unisoc,uwe_bsp` 挂载点，或驱动没编/没装进去。
 - **编译期 filldir / ch_switch_notify 报错**：§5.1 / §5.2 未打（5.15 专属宏未去）。
 - **链接期 `gokechip_chip_power` / `mmc_sdio_set_detect` undefined**：§5.4 未打。
+- **链接期 `sched_setscheduler` undefined**：§5.12 未打（5.9 起该符号不再对模块导出，
+  改用 `sched_set_fifo` / `sched_set_fifo_low`）。
 - **firmware load failed**：固件路径/文件名与驱动期望不符，或没进 rootfs。
   先确认 §5.5 已打（驱动找 `/lib/firmware/uwe5621ds/`，不是 `unisoc/`）；
   `dmesg` 会打印它实际 `request_firmware` 的名字，按那个名字放。

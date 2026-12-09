@@ -32,7 +32,7 @@ request_firmware 找不到固件、报 marlin download timeout。
 
   5. 固件路径 unisoc -> uwe5621ds（wcn_boot.c / rf_marlin3.c / dbg_ini_util.c）
 
-以下六组是 mainline 6.11~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
+以下七组是 mainline 6.11~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
 
   6. MODULE_IMPORT_NS 参数须为字符串字面量（6.13 起；wcn_boot.c / wl_core.c）
   7. del_timer()/del_timer_sync() -> timer_delete()/timer_delete_sync()（6.15 移除旧名）
@@ -44,6 +44,9 @@ request_firmware 找不到固件、报 marlin download timeout。
  11. mmc_power_up()/mmc_power_off() 不再是公共/导出 API（6.x），
      sdiohal_resume() 里的主机电源循环在 mainline 上无法调用
      （BSP/sdio/sdiohal_main.c；该段只在系统 resume 时触发）
+ 12. sched_setscheduler() 自 5.9 起不再对模块导出，改用 sched_set_fifo()/
+     sched_set_fifo_low()（BSP/sdio/sdiohal_tx.c、sdiohal_rx.c、WIFI/rx_msg.c、
+     WIFI/tx_msg.c；BSP/usb/ 与 BSP/pcie/ 的同类调用不在 SDIO 编译范围，保持原样）
 
 用法
 ----
@@ -361,20 +364,6 @@ def main():
             s.replace(old, guard + old + '#endif\n', 1))
         print(f'  + 已写入：{label}  ({rel})')
 
-    # P12: sched_setscheduler()/_nocheck() -> sched_set_fifo()   (mainline >= 5.9)
-    SCHED_CALL = re.compile(
-        r"sched_setscheduler(?:_nocheck)?\s*$\s*(?P[^,()]+?)\s*,\s*"
-        r"(?PSCHED_[A-Z_]+)\s*,\s*&?\s*[A-Za-z_][A-Za-z0-9_]*\s*$",
-        re.S,
-    )
-
-    def patch_sched_setscheduler(text):
-        def _repl(m):
-            if m.group("policy") != "SCHED_FIFO":
-                return m.group(0)          # 非 FIFO 原样保留
-            return "sched_set_fifo(%s)" % m.group("task").strip()
-        return SCHED_CALL.sub(_repl, text)
-
     patch_guard_6x(
         'BSP/sdio/sdiohal_main.c',
         '#if KERNEL_VERSION(4, 18, 20) >= LINUX_VERSION_CODE\n'
@@ -393,6 +382,62 @@ def main():
         '#endif\n',
         'on',
         'sdiohal_main.c resume 电源打开（mainline 跳过主机电源循环）')
+
+    # P12: sched_setscheduler() -> sched_set_fifo[_low]（mainline >= 5.9 不再导出）
+    #   5.9 起内核移除 sched_setscheduler()/sched_setscheduler_nocheck()/
+    #   sched_setattr() 的导出（理由：不让各驱动自设实时优先级），改用
+    #   意图明确、继续对模块开放的（含 include/linux/sched.h；均
+    #   EXPORT_SYMBOL_GPL）：
+    #     void sched_set_fifo(struct task_struct *p);       // SCHED_FIFO, prio 50
+    #     void sched_set_fifo_low(struct task_struct *p);   // SCHED_FIFO, prio 1
+    #     void sched_set_normal(struct task_struct *p, int nice);
+    #   驱动自己补的 extern 声明只能骗过编译，链接 modpost 会拒：
+    #     ERROR: modpost: "sched_setscheduler" [uwe5621_bsp_sdio.ko] undefined!
+    #   本板走 Goke + GK6323AB 的 SDIO 分支，实际编译到的调用只有四处：
+    #     BSP/sdio/sdiohal_tx.c  SDIO_TX_TASK_PRIO=89 -> sched_set_fifo
+    #     BSP/sdio/sdiohal_rx.c  SDIO_RX_TASK_PRIO=90 -> sched_set_fifo
+    #     WIFI/rx_msg.c          优先级 1            -> sched_set_fifo_low
+    #     WIFI/tx_msg.c          优先级 1            -> sched_set_fifo_low
+    #   （BSP/usb/wcn_usb_rx_tx.c 的 SCHED_RR 调用与 BSP/pcie/edma_engine.c 的
+    #    私有形态调用都不在 CONFIG_WCN_SDIO 的编译范围，未触碰。）
+    #   helper 不接优先级参数：原值 1 用 _low 完全等价；89/90 内核未提供对应
+    #   helper，取 sched_set_fifo（prio 50，仍远高于普通进程）。只服务这一行的
+    #   struct sched_param 声明与 param.sched_priority 赋值一并删除，避免
+    #   unused-but-set-variable 之类告警。
+    def patch_sched_fifo(rel, helper):
+        nonlocal ok
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            print(f'  ! 缺文件 {rel}（sched_setscheduler）')
+            ok = False
+            return
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        if 'sched_setscheduler(' not in s:
+            print(f'  = 已是目标态（幂等跳过）：sched_setscheduler -> {helper}  ({rel})')
+            return
+        out, n_call, n_clean = [], 0, 0
+        for line in s.split('\n'):
+            stripped = line.lstrip()
+            indent = line[:len(line) - len(stripped)]
+            if stripped.startswith('sched_setscheduler(') and 'SCHED_FIFO' in stripped:
+                out.append(indent + helper + '(current);')
+                n_call += 1
+            elif stripped.startswith('param.sched_priority') and '=' in stripped:
+                n_clean += 1
+            elif stripped.startswith('struct sched_param') and stripped.endswith('param;'):
+                n_clean += 1
+            else:
+                out.append(line)
+        if check:
+            print(f'  > 将改 {n_call} 处调用、清理 {n_clean} 处声明/赋值 -> {helper}  ({rel})')
+            return
+        open(p, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(out))
+        print(f'  + 已写入 {n_call} 处调用、清理 {n_clean} 处声明/赋值 -> {helper}  ({rel})')
+
+    for _rel in ('BSP/sdio/sdiohal_tx.c', 'BSP/sdio/sdiohal_rx.c'):
+        patch_sched_fifo(_rel, 'sched_set_fifo')
+    for _rel in ('WIFI/rx_msg.c', 'WIFI/tx_msg.c'):
+        patch_sched_fifo(_rel, 'sched_set_fifo_low')
 
     print('OK' if ok else 'PARTIAL/FAIL')
     return 0 if ok else 1
