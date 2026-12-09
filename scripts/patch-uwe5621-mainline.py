@@ -32,6 +32,13 @@ request_firmware 找不到固件、报 marlin download timeout。
 
   5. 固件路径 unisoc -> uwe5621ds（wcn_boot.c / rf_marlin3.c / dbg_ini_util.c）
 
+以下四组是 mainline 6.13~6.18 相对 5.15 又发生的变化，CoreELEC 源没覆盖：
+
+  6. MODULE_IMPORT_NS 参数须为字符串字面量（6.13 起；wcn_boot.c / wl_core.c）
+  7. del_timer()/del_timer_sync() -> timer_delete()/timer_delete_sync()（6.15 移除旧名）
+  8. from_timer() -> timer_container_of()（6.16 改名）
+  9. cfg80211_ops::set_wiphy_params 增 int radio_idx 形参（6.17）
+
 用法
 ----
   ./scripts/patch-uwe5621-mainline.py <源码根目录> [--check]
@@ -73,6 +80,28 @@ def main():
         open(p, 'w', encoding='utf-8', errors='surrogateescape').write(
             s.replace(old, new, count))
         print(f'  + 已写入：{label}  ({rel})')
+
+    def patch_token(rel, old, new, label):
+        """整词替换，允许一个文件里出现多次；文件不含该词时视为通过。"""
+        nonlocal ok
+        p = os.path.join(root, rel)
+        if not os.path.exists(p):
+            print(f'  ! 缺文件 {rel}（{label}）')
+            ok = False
+            return
+        s = open(p, encoding='utf-8', errors='surrogateescape').read()
+        n = s.count(old)
+        if n:
+            if check:
+                print(f'  > 将改 {n} 处：{label}  ({rel})')
+                return
+            open(p, 'w', encoding='utf-8', errors='surrogateescape').write(
+                s.replace(old, new))
+            print(f'  + 已写入 {n} 处：{label}  ({rel})')
+        elif new in s:
+            print(f'  = 已是目标态（幂等跳过）：{label}  ({rel})')
+        else:
+            print(f'  = 本文件不涉及：{label}  ({rel})')
 
     # P1: BSP/Makefile —— 去掉 filldir int 强制（6.18 是 bool）
     patch(
@@ -180,6 +209,51 @@ def main():
         '/lib/firmware/unisoc',
         '/lib/firmware/uwe5621ds',
         'dbg_ini_util.c wifi_dbg.ini 默认路径改 uwe5621ds', -1)
+
+    # P6: MODULE_IMPORT_NS 参数改为字符串字面量（Linux 6.13 起）
+    #   6.13（torvalds/linux@cdd30eb）把
+    #     #define MODULE_IMPORT_NS(ns) MODULE_INFO(import_ns, __stringify(ns))
+    #   改成
+    #     #define MODULE_IMPORT_NS(ns) MODULE_INFO(import_ns, ns)
+    #   即 ns 从「裸标识符」变成「字符串字面量」。继续写裸标识符，6.18 会把它
+    #   展开成 `...="VFS_internal_..."` 的非法表达式，报
+    #     error: expected ',' or ';' before 'VFS_internal_I_am_really_...'
+    #   这个名字空间 import 本身仍需要（内核把 filp_open/kernel_read/
+    #   kernel_write 挂在该名字空间下，不 import 会被 modpost 拒绝），只改写法。
+    for rel in ('BSP/platform/wcn_boot.c', 'WIFI/wl_core.c'):
+        patch(
+            rel,
+            'MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);',
+            'MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");',
+            'MODULE_IMPORT_NS 改字符串字面量（6.13+）')
+
+    # P7/P8: timer API 改名
+    #   mainline 6.15 移除 del_timer()/del_timer_sync()（改 timer_delete()/
+    #   timer_delete_sync()），6.16 把 from_timer() 改名为 timer_container_of()。
+    #   WIFI 侧这些调用都是无条件的（不在任何 <4.14 的 #else 分支内），6.18 无
+    #   旧名、必须替换。setup_timer()/init_timer() 只出现在
+    #   `#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,14,0)` 的 #else（<4.14）
+    #   分支，6.18 不编译那段，故保持原样。
+    for rel in ('WIFI/cfg80211.c', 'WIFI/qos.c', 'WIFI/reorder.c'):
+        patch_token(rel, 'del_timer_sync(', 'timer_delete_sync(',
+                    'del_timer_sync -> timer_delete_sync（6.15 移除旧名）')
+    for rel in ('WIFI/reorder.c', 'WIFI/tcp_ack.c'):
+        patch_token(rel, 'del_timer(', 'timer_delete(',
+                    'del_timer -> timer_delete（6.15 移除旧名）')
+    for rel in ('WIFI/cfg80211.c', 'WIFI/qos.c', 'WIFI/reorder.c', 'WIFI/tcp_ack.c'):
+        patch_token(rel, 'from_timer(', 'timer_container_of(',
+                    'from_timer -> timer_container_of（6.16 改名）')
+
+    # P9: cfg80211_ops::set_wiphy_params 增 int radio_idx 形参（6.17）
+    #   mainline 6.17 起该回调签名变为
+    #     (struct wiphy *wiphy, int radio_idx, u32 changed)
+    #   驱动仍是 2 参版，会被 -Wincompatible-pointer-types 拒绝。
+    patch(
+        'WIFI/cfg80211.c',
+        'static int sprdwl_cfg80211_set_wiphy_params(struct wiphy *wiphy, u32 changed)',
+        'static int sprdwl_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx,\n'
+        '\t\t\t\t\t     u32 changed)',
+        'set_wiphy_params 增 int radio_idx 形参（6.17）')
 
     print('OK' if ok else 'PARTIAL/FAIL')
     return 0 if ok else 1
