@@ -1,4 +1,6 @@
 #!/bin/bash
+apt update
+apt install  iw rfkill bluez -y
 # 把本套件装到板子上：
 #   脚本      -> /opt/uwe5621/
 #   systemd   -> /etc/systemd/system/
