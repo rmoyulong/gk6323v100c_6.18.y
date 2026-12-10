@@ -61,7 +61,7 @@ wifi-guard.sh             RX-stall 守卫（可选，默认禁用）
 diagnose.sh               只读体检（模块/固件/计数器/BT），报告写 /root/
 verify.sh                 冷启动验收（关联、丢包、路由、BT、计数器）
 apply-nm-profiles.sh      NetworkManager profile 治理（可选，交互式）
-systemd/                  uwe5621-wifi / -bt / -keepalive(.timer) / -wifi-guard 单元
+systemd/                  uwe5621-wifi / -bt / -bt-retry(.timer) / -keepalive(.timer) / -wifi-guard 单元
 networkmanager/           99-uwe5621-bt.sh（NM dispatcher：wlan0 关联后拉起 BT）
 ```
 

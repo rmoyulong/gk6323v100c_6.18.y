@@ -69,12 +69,14 @@ install -m 0644 "$ROOT"/uwe5621.conf.example "$DEST/" 2>/dev/null || true
 echo "[5/6] 装 systemd 单元与 NM dispatcher"
 install -m 0644 "$ROOT"/systemd/uwe5621-wifi.service \
     "$ROOT"/systemd/uwe5621-bt.service \
+    "$ROOT"/systemd/uwe5621-bt-retry.timer \
     "$ROOT"/systemd/uwe5621-keepalive.service \
     "$ROOT"/systemd/uwe5621-keepalive.timer \
     "$ROOT"/systemd/uwe5621-wifi-guard.service \
     /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable uwe5621-wifi.service uwe5621-bt.service bluetooth.service 2>&1 | tail -3
+systemctl enable --now uwe5621-bt-retry.timer 2>&1 | tail -2
 systemctl enable --now uwe5621-keepalive.timer 2>&1 | tail -2
 systemctl disable uwe5621-wifi-guard.service 2>/dev/null || true
 

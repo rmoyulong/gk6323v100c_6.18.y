@@ -21,6 +21,10 @@ set -u
 
 [ "$(id -u)" -eq 0 ] || { echo "需要 root"; exit 1; }
 
+# 已挂好就直接退出。本脚本会被 uwe5621-bt-retry.timer 每分钟拉起一次，
+# 这一行让"已就绪"时的重复调用开销为零。
+[ -d /sys/class/bluetooth/hci0 ] && { echo "hci0 已存在，跳过"; exit 0; }
+
 KR="$(uname -r)"
 BT_KO="/lib/modules/$KR/extra/uwe5621/sprdbt_tty.ko"
 
@@ -46,7 +50,13 @@ while [ "$i" -lt "$need" ]; do
 done
 if ! iw dev "$UWE_WLAN_IF" link 2>/dev/null | grep -q "Connected"; then
     echo "$UWE_WLAN_IF 在 ${UWE_WIFI_WAIT_S}s 内未关联 —— 不启 BT（不做 RF 上电）"
-    logger -t uwe5621 "BT 延后：WiFi 未关联"
+    logger -t uwe5621 "BT 延后：WiFi 未关联，交 uwe5621-bt-retry.timer 稍后重试"
+    # 正常退出（0），本单元随即 inactive(dead)；
+    # uwe5621-bt-retry.timer（OnUnitInactiveSec=60s）便会在 60s 后再跑一次本脚本，
+    # 直到 wlan0 关联、hci0 挂好为止。
+    # 必要性：本板 netplan 走 systemd-networkd，没有 NetworkManager，
+    # /etc/NetworkManager/dispatcher.d/ 里的 dispatcher 根本不会被调用；
+    # 少了这条重试路径，开机时"WiFi 还没关联"就会让 BT 永久起不来。
     exit 0
 fi
 

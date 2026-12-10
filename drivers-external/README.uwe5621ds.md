@@ -307,6 +307,7 @@ CONFIG_MAC80211=m
 CONFIG_FW_LOADER=y
 CONFIG_MMC=y / CONFIG_MMC_DW=y / CONFIG_MMC_DW_HI3798MV200=y
 CONFIG_BT=m / CONFIG_BT_HCIUART=m
+CONFIG_BT_HCIUART_H4=y（H4 是 bool 且无 default y；漏了它 btattach -P h4 必失败，见 §11）
 CONFIG_RFKILL=y
 CONFIG_RTC_CLASS=y（树外 sprdbt_tty.ko 引用 rtc_time64_to_tm，见 §9）
 CONFIG_SUSPEND=y（=> select CONFIG_PM_SLEEP；树外 WIFI 的 wakeup_source_register 依赖本项，见 §11）

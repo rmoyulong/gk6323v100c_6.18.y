@@ -137,6 +137,8 @@ DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
   保守自愈、体检/验收脚本与 systemd 单元一整套；蓝牙那两条 Marlin3E 不支持的
   init 命令（`0x0C45` / `0x080F`）由 `scripts/patch-kernel-bt-marlin3e.py`
   在内核里**编译期跳过**（本内核树已裁掉 kprobes，故不用 kretprobe）。
+  **蓝牙要出 `hci0` 还须 `CONFIG_BT_HCIUART_H4=y`**：6.18 里它是个 bool 且无
+  `default y`，漏了它 `hci_uart.ko` 里就没有 H4，`btattach -P h4` 必失败。
   细节见 [board/uwe5621/README.md](board/uwe5621/README.md)。
 
 ---
