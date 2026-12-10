@@ -69,6 +69,13 @@ if [[ "${DTB_ONLY:-0}" == "1" ]]; then
     exit 0
 fi
 
+echo "== 给内核树打 UWE5621DS 蓝牙 init 补丁"
+# 让 hci_write_inquiry_mode_sync / hci_setup_link_policy_sync 在
+# CONFIG_BT_SKIP_UWE5621DS_INIT_CMDS=y 时跳过，避免 Marlin3E 固件
+# 不响应这两条 HCI 命令导致控制器 init 超时、hci0 起不来。
+# 幂等：重复执行不重复插入。详见 scripts/patch-kernel-bt-marlin3e.py。
+python3 "$ROOT/scripts/patch-kernel-bt-marlin3e.py" "$KERNEL"
+
 echo "== 覆盖板级配置与设备树"
 cp "$ROOT/configs/$BOARD_DEFCONFIG" "$KERNEL/arch/arm64/configs/"
 cp "$ROOT/dts/$BOARD_DTS.dts" "$KERNEL/arch/arm64/boot/dts/goke/"

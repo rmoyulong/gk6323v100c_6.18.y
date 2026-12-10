@@ -13,6 +13,8 @@
 #   3) Debian13/bluez 5.7x 已无 hciconfig，蓝牙改用 bluetoothctl/btmgmt 判断。
 #
 # 顺序不可颠倒：BSP(SDIO桥) -> 等3秒 -> WIFI -> BT，缺 sleep 会拿不到 chipid。
+# 蓝牙还多一条门槛：wlan0 关联成功后才允许给 BT 上电（见第 4 段）。
+# 服务化的等价实现（加载 / 服务 / 自愈 / 体检 / 验收）见 board/uwe5621/。
 
 set -u
 
@@ -162,9 +164,43 @@ check_double_probe || true
 # 3) Wi-Fi
 insmod_ko "$WIFI" sprdwl_ng
 
-# 4) 蓝牙（sprdbt_tty 走 SDIO 通道，再挂内核 hci_uart 线路规程）
+# 4) 蓝牙：sprdbt_tty 走 SDIO 通道，只向用户空间暴露 /dev/ttyBT0（H4 传输）。
+#    它不注册内核 hci_dev，所以 hci0 不会自己出现，必须补三步用户空间动作：
+#      a) 建节点：该 tty 是 TTY_DRIVER_TYPE_SYSTEM，tty_register_driver() 不自动建
+#         设备节点，需按 /proc/devices 里的主设备号 mknod；
+#      b) 解 rfkill：驱动 rfkill_init_sw_state(..., true)，默认就是"软阻断"；
+#      c) btattach：BlueZ5 用 btattach 挂 H4（hciattach/hciconfig 已淘汰）。
 insmod_ko "$BT" sprdbt_tty
 load_dep hci_uart
+load_dep bluetooth
+
+BTNODE=/dev/ttyBT0
+# a) 建 /dev/ttyBT0（驱动不自动创建）
+if [ ! -e "$BTNODE" ]; then
+    bt_major="$(awk '$2 == "ttyBT" { print $1 }' /proc/devices)"
+    if [ -n "$bt_major" ]; then
+        mknod "$BTNODE" c "$bt_major" 0 && chmod 600 "$BTNODE" \
+            && c_grn "已创建 $BTNODE（主设备号 $bt_major）"
+    else
+        c_ylw "未在 /proc/devices 找到 ttyBT，无法创建 $BTNODE（模块可能没真正加载）"
+    fi
+fi
+
+# b) rfkill 默认被软阻断，解锁
+if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock bluetooth 2>/dev/null && c_grn "rfkill unblock bluetooth 完成"
+fi
+
+# c) 用 btattach 把 tty 挂到 BlueZ（H4）
+if [ -c "$BTNODE" ] && [ ! -d /sys/class/bluetooth/hci0 ]; then
+    if command -v btattach >/dev/null 2>&1; then
+        nohup btattach -B "$BTNODE" -P h4 >/dev/null 2>&1 &
+        sleep 2
+        c_grn "btattach -B $BTNODE -P h4 已启动"
+    else
+        c_ylw "未找到 btattach（bluez 未装？）。手动挂载：btattach -B $BTNODE -P h4"
+    fi
+fi
 
 echo
 c_grn "==== 装载结束，开始检查 ===="
@@ -183,9 +219,17 @@ else
     c_red "没有 wlan0：请看上面日志里的 chipid / firmware / sdiohal 行"
 fi
 
-echo "--- 蓝牙 hci0（Debian13 无 hciconfig，用 sysfs 判断）---"
+echo "--- 蓝牙 ---"
+echo "tty 节点：$(ls -l /dev/ttyBT* 2>/dev/null | tr '\n' ' ' || echo '无 /dev/ttyBT0')"
+if command -v rfkill >/dev/null 2>&1; then
+    rfkill list bluetooth 2>/dev/null | tr '\n' ' ' && echo
+fi
 if [ -d /sys/class/bluetooth/hci0 ]; then
-    c_grn "hci0 已出现；用 'bluetoothctl list' 或 'btmgmt power on' 操作"
+    c_grn "hci0 已出现；可用 'bluetoothctl list' 或 'btmgmt -i 0 power on'"
 else
-    c_ylw "尚无 hci0（Wi-Fi 正常时蓝牙可稍后单独排查）"
+    c_red "尚无 hci0，按顺序排查："
+    c_red "  1) ls /dev/ttyBT0 —— 没有说明 sprdbt_tty 没真正加载，看 dmesg 有没有 Oops"
+    c_red "  2) rfkill list bluetooth —— Soft blocked: yes 就执行 rfkill unblock bluetooth"
+    c_red "  3) 手动挂载：btattach -B /dev/ttyBT0 -P h4   （需 bluez 的 btattach）"
+    c_red "  4) 仍不行：dmesg | tail -50 看 HCI/uart 报错，整段发回"
 fi

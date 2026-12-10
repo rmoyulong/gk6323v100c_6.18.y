@@ -65,6 +65,15 @@ CONFIG_NFS_FS=y
 CONFIG_NFS_V3=y
 CONFIG_BT=m
 CONFIG_BT_HCIUART=m
+# 跳过 UWE5621DS（Marlin3E）固件不支持的蓝牙 init 命令：
+#   固件不响应 HCI_OP_WRITE_INQUIRY_MODE（0x0C45），又拒绝
+#   HCI_OP_WRITE_DEF_LINK_POLICY（0x080F），会让 hci_sync 初始序列
+#   超时/报错，控制器 init 失败、hci0 起不来。开此项后由
+#   scripts/patch-kernel-bt-marlin3e.py 在内核源码里跳过这两条命令，
+#   行为等价于 30395597/uwe5621ds-wifi-bt 的 skip_inq_mode kretprobe
+#   （该库只能用 ophub 预编译内核包，故走 kretprobe；我们自编内核，
+#   且官方 linux-6.18.y 已裁掉 kprobes 的 Kconfig，故直接改源码）。
+CONFIG_BT_SKIP_UWE5621DS_INIT_CMDS=y
 CONFIG_RFKILL=y
 CONFIG_CFG80211=m
 CONFIG_MAC80211=m

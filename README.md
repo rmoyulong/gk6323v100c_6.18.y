@@ -133,6 +133,11 @@ DTB_ONLY=1 ./scripts/build-kernel.sh /path/to/workdir
   `mac-address = [9c 62 ab dd 7d 5c]`，`hisi-femac` 驱动 probe 时经
   `of_get_mac_address()` 读取。作者原版靠 rootfs 服务从 p3(hwconfig) 读 MAC，
   换 rootfs 即失效、网卡退回 `eth_hw_addr_random()` 的随机地址；写进设备树后随内核生效。
+- **板载无线启用套件**（`board/uwe5621/`）：Wi-Fi 加载顺序、蓝牙「wlan0 关联后才上电」、
+  保守自愈、体检/验收脚本与 systemd 单元一整套；蓝牙那两条 Marlin3E 不支持的
+  init 命令（`0x0C45` / `0x080F`）由 `scripts/patch-kernel-bt-marlin3e.py`
+  在内核里**编译期跳过**（本内核树已裁掉 kprobes，故不用 kretprobe）。
+  细节见 [board/uwe5621/README.md](board/uwe5621/README.md)。
 
 ---
 

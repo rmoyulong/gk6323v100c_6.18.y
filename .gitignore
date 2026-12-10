@@ -6,3 +6,8 @@
 # 编辑器
 *.swp
 .DS_Store
+
+# 板端无线套件的站点配置（含真实 SSID / 密码 / BSSID，永不提交）
+board/uwe5621/uwe5621.conf
+*.nmconnection
+!*.nmconnection.example

@@ -101,6 +101,12 @@ jobs:
           ./scripts/fetch-uwe5622.sh \
             || echo "拉取失败，跳过树外无线驱动（不影响内核本体构建）"
 
+      - name: 给内核树打 UWE5621DS 蓝牙 init 补丁
+        run: |
+          set -euo pipefail
+          chmod +x scripts/patch-kernel-bt-marlin3e.py
+          python3 scripts/patch-kernel-bt-marlin3e.py kernel
+
       - name: 覆盖板级配置与设备树
         run: |
           set -euo pipefail
@@ -220,6 +226,15 @@ jobs:
           path: build.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: gk6323v100c-mediabox-q7_6.18
+          path: |
+            gk6323v100c-*.tar.gz
+            out/BUILD-INFO.txt
+          if-no-files-found: error
 
       - name: 上传产物
         uses: actions/upload-artifact@v4

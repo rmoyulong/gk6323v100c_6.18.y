@@ -267,9 +267,15 @@ modprobe cfg80211
 modprobe mac80211
 insmod /lib/modules/$(uname -r)/extra/uwe5621/sprdwl_ng.ko
 
-# 3) 蓝牙（配合内核 hci_uart）
+# 3) 蓝牙：sprdbt_tty 只向用户空间暴露 /dev/ttyBT0，不注册内核 hci_dev，
+#    所以还需"建节点 + 解 rfkill + btattach 挂 H4"三步，hci0 才会出现。
 insmod /lib/modules/$(uname -r)/extra/uwe5621/sprdbt_tty.ko
 modprobe hci_uart
+modprobe bluetooth
+BTNODE=/dev/ttyBT0
+[ -e "$BTNODE" ] || mknod "$BTNODE" c "$(awk '$2=="ttyBT"{print $1}' /proc/devices)" 0
+rfkill unblock bluetooth
+btattach -B "$BTNODE" -P h4 &
 ```
 
 - `uwe5621_bsp_sdio.ko` 必须先行且**等够 2~3 秒**再装 Wi-Fi，否则拿不到芯片 ID、
@@ -376,10 +382,12 @@ dmesg | grep -i mmc1
 # 2) 按 §6 的时序装载三个 ko，再看固件与 wlan0
 dmesg | grep -iE "uwe|sprd|wcn|firmware"   # 期望 chipid: 0x56630001、sdiohal:probe ok、注册 wlan0
 
-# 3) 蓝牙（Debian 13 / bluez 5.7x 已无 hciconfig，用 hciconfig 的替代命令）
-ip link show | grep -i hci || echo "尚无 hci0，先确认 sprdbt_tty/hci_uart 已载"
-# 启用/查看蓝牙控制器：  bluetoothctl list   或   btmgmt power on
-# 仅在确实安装了 bluez 的旧工具时才有：hciconfig hci0 up
+# 3) 蓝牙：查 tty 节点、rfkill 与 hci0（Debian 13 / bluez 5.7x 无 hciconfig）
+ls -l /dev/ttyBT0                            # 无则按 §6 用 mknod 创建
+rfkill list bluetooth                        # Soft blocked 应为 no
+btattach -B /dev/ttyBT0 -P h4 &              # 挂 H4；成功后出现 hci0
+ls /sys/class/bluetooth/                     # 期望 hci0
+bluetoothctl list                            # 查看控制器
 
 # 4) 联网
 ip link set wlan0 up
@@ -404,7 +412,13 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
   先确认 §5.5 已打（驱动找 `/lib/firmware/uwe5621ds/`，不是 `unisoc/`）；
   `dmesg` 会打印它实际 `request_firmware` 的名字，按那个名字放。
 - **一连 AP 就崩**：驱动与固件不同源，或 ini 校准不匹配本板天线（§4）。
-- **蓝牙不通**：`hci_uart` 与 tty 设备要和实际走线一致，先确认蓝牙挂在哪个 tty。
+- **蓝牙不通（无 hci0）**：`sprdbt_tty` 只暴露 `/dev/ttyBT0`，不注册内核 `hci_dev`，
+  所以模块装载成功也未必有 `hci0`。依次确认：① `ls /dev/ttyBT0` —— 该 tty 是
+  `TTY_DRIVER_TYPE_SYSTEM`，`tty_register_driver()` 不自动建设备节点，没有就用
+  `/proc/devices` 里的 `ttyBT` 主设备号 `mknod /dev/ttyBT0 c <major> 0`；
+  ② `rfkill list bluetooth` 的 `Soft blocked` 是否为 `yes`（驱动
+  `rfkill_init_sw_state(..., true)` 默认软阻断），是就 `rfkill unblock bluetooth`；
+  ③ 用 BlueZ5 的 `btattach -B /dev/ttyBT0 -P h4` 挂 H4（`hciattach`/`hciconfig` 已淘汰）。
 
 ## 12. 能抄与不能抄
 
@@ -414,3 +428,33 @@ wpa_supplicant -i wlan0 -c /etc/wpa_supplicant.conf
   （mmc1 `0xf9c40000`），不共用，也就不需要这套时分折腾**。
 - **只有本板要做**：设备树里描述这条 SDIO 总线、接上 GPIO4_3 复位，并把编译宏指到
   Goke + GK6323AB 分支。**不要**加 `unisoc,uwe_bsp` 节点（见 §9.3）。
+
+---
+
+## 13. 蓝牙 init 命令跳过（编进内核，替代参考库的 kretprobe）
+
+蓝方初始化时 BlueZ 要发两条命令，Marlin3E 都不好好答应：
+
+| Opcode | 命令 | 固件行为 |
+| --- | --- | --- |
+| `0x0C45` | HCI Write Inquiry Mode | 不响应 |
+| `0x080F` | HCI Write Default Link Policy Settings | 回 EINVAL |
+
+结果是控制器 init 卡到 `HCI_CMD_TIMEOUT`，`hci0` 起不来。
+30395597/uwe5621ds-wifi-bt 用 `skip_inq_mode.ko`（kretprobe）把这两个
+`net/bluetooth` 静态函数强返 0 来绕过。
+
+**本仓不走 kretprobe**，原因：官方 `linux-6.18.y` 把 kprobes 的 Kconfig 裁掉了
+（`kernel/Kconfig.kprobes` 不在树里，`kernel/Makefile` 里 `obj-$(CONFIG_KPROBES)`
+留着但 `CONFIG_KPROBES` 无从配置），kretprobe 反而不可用。改法：
+
+- `scripts/patch-kernel-bt-marlin3e.py` 把 `net/bluetooth/hci_sync.c` 的
+  `hci_write_inquiry_mode_sync()` / `hci_setup_link_policy_sync()` 两个函数体
+  用 `#ifdef CONFIG_BT_SKIP_UWE5621DS_INIT_CMDS / #else / #endif` 包起来；
+- 并在 `net/bluetooth/Kconfig` 新增同名 `bool` 开关；
+- `configs/mediabox_q7_defconfig` 置 `CONFIG_BT_SKIP_UWE5621DS_INIT_CMDS=y`；
+- `scripts/build-kernel.sh` 与 CI 在编译前自动调用该脚本（幂等）。
+
+行为与 kretprobe 等价（init 序列不再发这两条命令），但不引入任何外部 `.ko`。
+
+板端用户态那一整套（加载顺序、BT 延后上电、自愈、体检/验收）见 `board/uwe5621/`。
