@@ -236,15 +236,6 @@ jobs:
             out/BUILD-INFO.txt
           if-no-files-found: error
 
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: gk6323v100c-mediabox-q7_6.18
-          path: |
-            gk6323v100c-*.tar.gz
-            out/BUILD-INFO.txt
-          if-no-files-found: error
-
       - name: 生成发布说明
         run: |
           cat > out/release_notes.md <<EOF
